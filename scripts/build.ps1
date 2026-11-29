@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   MonoLauncher 可复现构建脚本。
@@ -61,6 +61,30 @@ if ($Publish) {
         -p:DebugType=None `
         -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish 失败" }
+
+    # LLamaSharp resolves llama.dll through runtimes/<rid>/native/<avx-variant> next to the exe.
+    # Single-file publishing folds the native files into the bundle and drops those variant
+    # sub-directories, so the local AI model fails with "type initializer for NativeApi threw".
+    # Keep a real copy of runtimes beside the exe; the bundle stays for Skia/Avalonia.
+    Write-Host "`n-- native sidecar (LLamaSharp) --" -ForegroundColor Yellow
+    $sidecar = Join-Path $root 'publish/_sidecar'
+    if (Test-Path $sidecar) { Remove-Item $sidecar -Recurse -Force }
+    dotnet publish src/MonoLauncher.App/MonoLauncher.App.csproj `
+        -c Release -r win-x64 --self-contained false `
+        -p:PublishSingleFile=false `
+        -p:DebugType=None `
+        -o $sidecar
+    if ($LASTEXITCODE -ne 0) { throw "sidecar publish 失败" }
+
+    $srcRt = Join-Path $sidecar 'runtimes'
+    if (-not (Test-Path $srcRt)) { throw "sidecar 输出里没有 runtimes 目录" }
+    $dstRt = Join-Path $out 'runtimes'
+    if (Test-Path $dstRt) { Remove-Item $dstRt -Recurse -Force }
+    New-Item -ItemType Directory -Path $dstRt | Out-Null
+    Copy-Item (Join-Path $srcRt 'win-x64') (Join-Path $dstRt 'win-x64') -Recurse -Force
+    Remove-Item $sidecar -Recurse -Force
+    Write-Host "已旁置 runtimes/win-x64（本地 AI 推理需要）" -ForegroundColor Green
+
     $exe = Join-Path $out 'MonoLauncher.exe'
     Write-Host "`n产物: $exe" -ForegroundColor Green
     Write-Host ("大小: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))

@@ -92,7 +92,7 @@ public static class AppServices
         Updates = new UpdateService(Http, Paths)
         {
             Repository = Settings.Current.UpdateRepository,
-            CurrentVersion = "1.0.4",
+            CurrentVersion = "1.0.5",
             DownloadSiteUrl = Settings.Current.DownloadSiteUrl
         };
         Tools = new LauncherTools(
@@ -165,7 +165,7 @@ public static class AppServices
             var ok = await LocalAi.LoadAutoAsync(path, s.LocalContextSize,
                 s.LocalThreads, s.LocalBatchSize, null, ct).ConfigureAwait(false);
             if (!ok)
-                throw new InvalidOperationException("本地模型加载失败：" + (LocalAi.Status.Error ?? "未知错误"));
+                throw new InvalidOperationException("本地模型加载失败：" + MonoLauncher.Agent.Local.LocalLlamaService.FriendlyError(LocalAi.Status.Error));
         }
         var spec = LocalModelCatalog.ById(s.LocalModelId);
         var coding = spec?.IsCoding == true;

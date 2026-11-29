@@ -49,7 +49,7 @@ public sealed class UpdateService
     }
 
     public string? Repository { get; set; }
-    public string CurrentVersion { get; set; } = "1.0.4";
+    public string CurrentVersion { get; set; } = "1.0.5";
 
     /// <summary>Mirror site (may carry a share code). Checked first; GitHub is the fallback.</summary>
     public string? DownloadSiteUrl { get; set; }
@@ -65,18 +65,34 @@ public sealed class UpdateService
             return LoadCache();
         LastError = null;
 
+        // Hard budget: a dead mirror or a blocked GitHub must never freeze the update button for
+        // minutes (the shared HttpClient allows 180 s). Anything cached is better than a hang.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(12));
+        var token = budget.Token;
+
         // 1) Mirror site first: it is the primary channel and works from mainland China.
-        var mirror = await TryMirrorAsync(ct).ConfigureAwait(false);
+        var mirror = await TryMirrorAsync(token).ConfigureAwait(false);
         if (mirror is not null) return mirror;
+        if (token.IsCancellationRequested)
+        {
+            LastError = "更新检查超时（网络太慢或被拦截）";
+            return LoadCache();
+        }
 
         // 2) GitHub Atom feed (no token, no quota).
         if (!string.IsNullOrWhiteSpace(Repo))
         {
-            var atom = await TryAtomAsync(ct).ConfigureAwait(false);
+            var atom = await TryAtomAsync(token).ConfigureAwait(false);
             if (atom is not null) return atom;
+            if (token.IsCancellationRequested)
+            {
+                LastError = "更新检查超时（网络太慢或被拦截）";
+                return LoadCache();
+            }
 
             // 3) GitHub REST as the last network attempt.
-            var api = await TryApiAsync(ct).ConfigureAwait(false);
+            var api = await TryApiAsync(token).ConfigureAwait(false);
             if (api is not null) return api;
         }
 
@@ -132,6 +148,10 @@ public sealed class UpdateService
                 PublishedAt = DateTimeOffset.TryParse(dateText, out var dt) ? dt : DateTimeOffset.Now,
                 IsNewer = IsNewerVersion(version, CurrentVersion)
             }, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
         }
         catch (Exception ex)
         {
@@ -193,6 +213,10 @@ public sealed class UpdateService
                 IsNewer = IsNewerVersion(tag, CurrentVersion)
             }, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
         catch (Exception ex)
         {
             LastError = "Atom feed 失败：" + ex.Message;
@@ -235,6 +259,10 @@ public sealed class UpdateService
                     : DateTimeOffset.Now,
                 IsNewer = IsNewerVersion(tag, CurrentVersion)
             }, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
         }
         catch (Exception ex)
         {

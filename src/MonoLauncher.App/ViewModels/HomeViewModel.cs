@@ -33,6 +33,8 @@ public sealed partial class HomeViewModel : ObservableObject
 {
     private readonly InstancesViewModel _instances;
     private readonly Action<string> _navigate;
+    private Task? _updateCheck;
+    private int _updateGate;
 
     public ObservableCollection<AccountItem> Accounts { get; } = new();
     public ObservableCollection<InstanceItem> Instances { get; } = new();
@@ -58,7 +60,7 @@ public sealed partial class HomeViewModel : ObservableObject
     [ObservableProperty] private string _updateUrl = "";
     [ObservableProperty] private bool _isCheckingUpdate;
 
-    public string AppVersion => "1.0.4";
+    public string AppVersion => "1.0.5";
 
     public HomeViewModel(InstancesViewModel instances, Action<string> navigate)
     {
@@ -71,10 +73,20 @@ public sealed partial class HomeViewModel : ObservableObject
         _ = LoadUpdateAsync();
     }
 
-    /// <summary>Fetches the latest GitHub release and shows it in the announcement panel.</summary>
-    public async Task LoadUpdateAsync()
+    /// <summary>
+    /// Fetches the latest release and shows it in the announcement panel. A second call while a
+    /// check is running joins the same task instead of returning immediately, so callers that
+    /// need the result (the update button) can simply await it.
+    /// </summary>
+    public Task LoadUpdateAsync()
     {
-        if (IsCheckingUpdate) return;
+        if (IsCheckingUpdate && _updateCheck is not null) return _updateCheck;
+        _updateCheck = CheckCoreAsync();
+        return _updateCheck;
+    }
+
+    private async Task CheckCoreAsync()
+    {
         IsCheckingUpdate = true;
         try
         {
@@ -97,10 +109,11 @@ public sealed partial class HomeViewModel : ObservableObject
             AnnouncementTitle = string.IsNullOrWhiteSpace(info.Name) ? $"更新公告 {info.Tag}" : info.Name;
             AnnouncementBody = string.IsNullOrWhiteSpace(info.Body) ? "（该版本没有填写更新说明）" : info.Body;
             AnnouncementDate = info.PublishedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
-            UpdateAvailable = info.IsNewer;
             UpdateTag = info.Tag;
             UpdateUrl = info.HtmlUrl;
             UpdatePackageUrl = info.DownloadUrl;
+            // Tag/URL first: the update command reads them the moment UpdateAvailable flips.
+            UpdateAvailable = info.IsNewer;
             ForcedUpdateText = info.Mandatory && info.IsNewer
                 ? $"当前版本存在必须修复的问题，请更新到 v{info.Tag.TrimStart('v', 'V')} 后继续使用。"
                 : "";
@@ -121,7 +134,11 @@ public sealed partial class HomeViewModel : ObservableObject
     [RelayCommand]
     private Task CheckUpdateAsync() => LoadUpdateAsync();
 
-    public string UpdateButtonText => string.IsNullOrWhiteSpace(UpdateTag) ? "下载并更新" : $"更新到 v{UpdateTag.TrimStart('v', 'V')}";
+    public string UpdateButtonText =>
+        IsUpdating ? "正在更新…"
+        : IsCheckingUpdate ? "检查更新中…"
+        : !string.IsNullOrWhiteSpace(UpdateTag) ? $"更新到 v{UpdateTag.TrimStart('v', 'V')}"
+        : "检查并更新";
 
     [ObservableProperty] private bool _isUpdating;
     [ObservableProperty] private string? _updatePackageUrl;
@@ -129,16 +146,56 @@ public sealed partial class HomeViewModel : ObservableObject
     [ObservableProperty] private string _forcedUpdateText = "";
     [ObservableProperty] private double _updateProgress;
 
-    partial void OnUpdateTagChanged(string value) => OnPropertyChanged(nameof(UpdateButtonText));
-    partial void OnIsUpdatingChanged(bool value) => UpdateAppCommand.NotifyCanExecuteChanged();
+    partial void OnUpdateTagChanged(string value)
+    {
+        OnPropertyChanged(nameof(UpdateButtonText));
+        UpdateAppCommand.NotifyCanExecuteChanged();
+    }
 
-    private bool CanUpdateApp() => !IsUpdating && UpdateAvailable && !string.IsNullOrWhiteSpace(UpdateTag);
+    partial void OnUpdateAvailableChanged(bool value)
+    {
+        UpdateAppCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(UpdateButtonText));
+    }
+
+    partial void OnIsCheckingUpdateChanged(bool value)
+    {
+        UpdateAppCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(UpdateButtonText));
+    }
+
+    partial void OnIsUpdatingChanged(bool value)
+    {
+        UpdateAppCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(UpdateButtonText));
+    }
+
+    // Always clickable: when the check has not finished yet the click starts (or joins) it.
+    private bool CanUpdateApp() => !IsUpdating;
 
     /// <summary>Downloads the new build, swaps the exe and restarts the app.</summary>
     [RelayCommand(CanExecute = nameof(CanUpdateApp))]
     private async Task UpdateAppAsync()
     {
-        if (string.IsNullOrWhiteSpace(UpdateTag)) return;
+        if (IsUpdating) return;
+
+        // The button is usable before the background check finishes: a click waits for it (or
+        // starts it) instead of staying greyed out.
+        if (!UpdateAvailable || string.IsNullOrWhiteSpace(UpdateTag))
+        {
+            UpdateStatus = "正在检查更新…";
+            await LoadUpdateAsync();
+        }
+
+        if (!UpdateAvailable || string.IsNullOrWhiteSpace(UpdateTag))
+        {
+            UpdateStatus = string.IsNullOrWhiteSpace(UpdateTag)
+                ? "暂时获取不到更新信息，请检查网络后重试"
+                : $"已是最新版本（{UpdateTag}）";
+            return;
+        }
+
+        if (IsUpdating || System.Threading.Interlocked.CompareExchange(ref _updateGate, 1, 0) != 0) return;
         IsUpdating = true;
         UpdateProgress = 0;
         try
@@ -176,6 +233,7 @@ public sealed partial class HomeViewModel : ObservableObject
         }
         finally
         {
+            System.Threading.Interlocked.Exchange(ref _updateGate, 0);
             IsUpdating = false;
         }
     }

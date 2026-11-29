@@ -223,7 +223,7 @@ public sealed partial class AgentViewModel : ObservableObject
             }
             else
             {
-                LocalDeployStatus = "模型加载失败：" + (AppServices.LocalAi.Status.Error ?? "未知错误");
+                LocalDeployStatus = "模型加载失败：" + LocalLlamaService.FriendlyError(AppServices.LocalAi.Status.Error);
                 StatusText = "本地模型加载失败";
             }
         }
@@ -383,7 +383,7 @@ public sealed partial class AgentViewModel : ObservableObject
             var ok = await AppServices.LocalAi.LoadAutoAsync(s.LocalModelPath!, s.LocalContextSize,
                 s.LocalThreads, s.LocalBatchSize, null, ct);
             if (!ok)
-                throw new InvalidOperationException("本地模型加载失败：" + (AppServices.LocalAi.Status.Error ?? "未知错误"));
+                throw new InvalidOperationException("本地模型加载失败：" + LocalLlamaService.FriendlyError(AppServices.LocalAi.Status.Error));
         }
 
         StatusText = "本地模型生成中…";

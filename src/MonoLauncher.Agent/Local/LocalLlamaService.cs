@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using LLama;
 using LLama.Common;
@@ -66,6 +67,8 @@ public sealed class LocalLlamaService : IDisposable
             return false;
         }
 
+        EnsureNativeSearchPaths();
+
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -116,7 +119,7 @@ public sealed class LocalLlamaService : IDisposable
             {
                 State = LocalModelState.Failed,
                 ModelPath = modelPath,
-                Error = ex.Message
+                Error = DescribeException(ex)
             });
             return false;
         }
@@ -126,17 +129,51 @@ public sealed class LocalLlamaService : IDisposable
         }
     }
 
-    private static string DescribeBackend()
+    /// <summary>
+    /// A first-chance native load failure only surfaces as "type initializer for NativeApi
+    /// threw" from the CLR; the actual reason (missing llama.dll, unsupported CPU) is the inner
+    /// exception, so keep the whole chain for the UI and the log.
+    /// </summary>
+    private static string DescribeException(Exception ex)
     {
+        var sb = new StringBuilder(ex.Message);
+        for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+            sb.Append(" → ").Append(inner.Message);
+        return sb.ToString();
+    }
+
+    private static bool _nativeConfigured;
+
+    /// <summary>
+    /// Single-file publishing flattens runtimes/&lt;rid&gt;/native/&lt;variant&gt; into the bundle, which
+    /// leaves LLamaSharp unable to find llama.dll ("The type initializer for NativeApi threw").
+    /// The build keeps a real runtimes directory next to the exe, so point the loader at it once.
+    /// Harmless when the directory is absent: the default resolution then reports the usual error.
+    /// </summary>
+    private static void EnsureNativeSearchPaths()
+    {
+        if (_nativeConfigured) return;
+        _nativeConfigured = true;
         try
         {
-            return NativeLibraryConfig.Instance != null ? "llama.cpp (CPU/Auto)" : "llama.cpp";
+            var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
+            var native = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native");
+            if (!Directory.Exists(native)) return;
+            foreach (var variant in new[] { "avx512", "avx2", "avx", "noavx" })
+            {
+                var dir = Path.Combine(native, variant);
+                if (Directory.Exists(dir)) NativeLibraryConfig.All.WithSearchDirectory(dir);
+            }
+            var vulkan = Path.Combine(native, "vulkan");
+            if (Directory.Exists(vulkan)) NativeLibraryConfig.All.WithSearchDirectory(vulkan);
         }
         catch
         {
-            return "llama.cpp";
+            // The loader reports its own error; never fail a model load because of this setup.
         }
     }
+
+    private static string DescribeBackend() => "llama.cpp（CPU / Vulkan 自动）";
 
     /// <summary>
     /// Layer count meaning "offload everything". llama.cpp ignores it on CPU-only machines, so a
@@ -225,8 +262,26 @@ public sealed class LocalLlamaService : IDisposable
         <|im_start|>assistant
         """;
 
-    public static string? FindBundledModel(AppPaths paths)
+    /// <summary>
+    /// Turns a raw native-load failure into something a user can act on. The CLR hides the real
+    /// cause behind "type initializer for NativeApi threw", which looks like a model problem but
+    /// is almost always a packaging one.
+    /// </summary>
+    public static string FriendlyError(string? error)
     {
+        if (string.IsNullOrWhiteSpace(error)) return "未知错误";
+        var packaging =
+            error.Contains("NativeApi", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("type initializer", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("DllNotFound", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("找不到指定的模块", StringComparison.OrdinalIgnoreCase);
+        if (!packaging) return error;
+        return "本地推理组件加载失败：发布包里缺少 llama.cpp 的原生库（runtimes 目录），"
+             + "或当前 CPU 指令集不受支持。请重新下载完整安装包（不要只拷贝 exe）后重试。"
+             + "原始错误：" + error;
+    }
+
+    public static string? FindBundledModel(AppPaths paths)    {
         var dir = Path.Combine(paths.DataDir, "models");
         if (!Directory.Exists(dir)) return null;
         return Directory.EnumerateFiles(dir, "*.gguf", SearchOption.AllDirectories).FirstOrDefault();
