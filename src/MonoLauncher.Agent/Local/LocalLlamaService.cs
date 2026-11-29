@@ -145,10 +145,11 @@ public sealed class LocalLlamaService : IDisposable
     private static bool _nativeConfigured;
 
     /// <summary>
-    /// Single-file publishing flattens runtimes/&lt;rid&gt;/native/&lt;variant&gt; into the bundle, which
-    /// leaves LLamaSharp unable to find llama.dll ("The type initializer for NativeApi threw").
-    /// The build keeps a real runtimes directory next to the exe, so point the loader at it once.
-    /// Harmless when the directory is absent: the default resolution then reports the usual error.
+    /// Points LLamaSharp at the CPU variants shipped in this build. Works for both layouts:
+    /// a plain folder publish (AppContext.BaseDirectory is the app folder) and a single-file
+    /// build made with IncludeAllContentForSelfExtract (BaseDirectory is the extraction folder),
+    /// because both carry runtimes/&lt;rid&gt;/native/&lt;variant&gt;. Registering explicitly keeps the
+    /// selecting policy from guessing and makes a missing backend fail with a clear message.
     /// </summary>
     private static void EnsureNativeSearchPaths()
     {

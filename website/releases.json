@@ -2,18 +2,18 @@
     "latest":  {
                    "version":  "1.0.5",
                    "date":  "2026-11-29",
-                   "size":  "108.5 MB",
-                   "sha256":  "24E4823501CE7CC343381ACCE3B66713DE4445E0A27EF253508EB9F93BCC3973",
+                   "size":  "114.7 MB",
+                   "sha256":  "8F28FE2F27D7A1DF95F7A522E946C75B9AC7EADF4C1E1AFD91945896B75D345C",
                    "download":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip",
                    "github":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip",
-                   "notes":  "修复本地 AI 无法加载模型。\n\n修复\n- 「一键部署 AI」报 The type initializer for 'LLama.Native.NativeApi' threw an exception：单文件发布把 llama.cpp 原生库压进 exe，avx/avx2/vulkan 子目录丢失。1.0.5 在 exe 旁附带 runtimes 目录，并在加载前显式注册。解压后请保留 runtimes 文件夹。\n- 原生库加载失败时给出可操作提示。\n\n更新按钮\n- 首页「检查并更新」立即可点：点击会等待或发起检查，查到新版本直接开始下载。\n- 修复检查完成后按钮仍灰的问题。\n- 更新检查 12 秒超时，网络不通不再卡 3 分钟。\n\n注意\n- 本次下载地址暂时指向 GitHub；镜像站同步安装包后可改回镜像地址。",
+                   "notes":  "修复本地 AI 无法加载模型。\n\n修复\n- 「一键部署 AI」报 The type initializer for 'LLama.Native.NativeApi' threw an exception：单文件发布把 llama.cpp 原生库映射进内存，avx/avx2/vulkan 子目录丢失。1.0.5 改为全内容自解压（IncludeAllContentForSelfExtract），整个包解压到 %TEMP% 后按默认路径即可找到 llama.dll，并在加载前显式注册各 CPU 变体。\n- 原生库加载失败时给出可操作提示，而不是只显示类型初始化异常。\n- 自动更新会连同原生库一起换掉，从 1.0.4 升级上来也能直接用本地 AI。\n\n更新按钮\n- 首页「检查并更新」立即可点：点击会等待或发起检查，查到新版本直接开始下载。\n- 修复检查完成后按钮仍灰的问题。\n- 更新检查 12 秒超时，网络不通不再卡 3 分钟。\n\n说明\n- 仍然是单文件 MonoLauncher.exe，解压后只有一个 exe，不需要 runtimes 文件夹。\n- 首次启动会自解压到 %TEMP%\\.net\\MonoLauncher，多花一两秒，之后走缓存。",
                    "mandatory":  false
                },
     "history":  [
                     {
                         "version":  "1.0.5",
                         "date":  "2026-11-29",
-                        "size":  "108.5 MB",
+                        "size":  "114.7 MB",
                         "download":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip"
                     },
                     {

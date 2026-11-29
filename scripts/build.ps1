@@ -53,37 +53,18 @@ if ($Publish) {
     Write-Host "`n-- publish (win-x64 single file) --" -ForegroundColor Yellow
     $out = Join-Path $root 'publish/win-x64'
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+    # IncludeAllContentForSelfExtract（而不是 IncludeNativeLibrariesForSelfExtract）：
+    # 前者会把整个包（含 runtimes/<rid>/native/<avx 变体>）解压到临时目录，并把
+    # AppContext.BaseDirectory 指向解压目录，LLamaSharp 才能按默认路径找到 llama.dll。
+    # 后者只把 native 映射进内存，变体子目录丢失，本地 AI 必崩（NativeApi 类型初始化失败）。
     dotnet publish src/MonoLauncher.App/MonoLauncher.App.csproj `
         -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=true `
-        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:IncludeAllContentForSelfExtract=true `
         -p:EnableCompressionInSingleFile=true `
         -p:DebugType=None `
         -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish 失败" }
-
-    # LLamaSharp resolves llama.dll through runtimes/<rid>/native/<avx-variant> next to the exe.
-    # Single-file publishing folds the native files into the bundle and drops those variant
-    # sub-directories, so the local AI model fails with "type initializer for NativeApi threw".
-    # Keep a real copy of runtimes beside the exe; the bundle stays for Skia/Avalonia.
-    Write-Host "`n-- native sidecar (LLamaSharp) --" -ForegroundColor Yellow
-    $sidecar = Join-Path $root 'publish/_sidecar'
-    if (Test-Path $sidecar) { Remove-Item $sidecar -Recurse -Force }
-    dotnet publish src/MonoLauncher.App/MonoLauncher.App.csproj `
-        -c Release -r win-x64 --self-contained false `
-        -p:PublishSingleFile=false `
-        -p:DebugType=None `
-        -o $sidecar
-    if ($LASTEXITCODE -ne 0) { throw "sidecar publish 失败" }
-
-    $srcRt = Join-Path $sidecar 'runtimes'
-    if (-not (Test-Path $srcRt)) { throw "sidecar 输出里没有 runtimes 目录" }
-    $dstRt = Join-Path $out 'runtimes'
-    if (Test-Path $dstRt) { Remove-Item $dstRt -Recurse -Force }
-    New-Item -ItemType Directory -Path $dstRt | Out-Null
-    Copy-Item (Join-Path $srcRt 'win-x64') (Join-Path $dstRt 'win-x64') -Recurse -Force
-    Remove-Item $sidecar -Recurse -Force
-    Write-Host "已旁置 runtimes/win-x64（本地 AI 推理需要）" -ForegroundColor Green
 
     # 符号文件不分发：SkiaSharp / HarfBuzz 的 pdb 有几 MB，对用户没用
     Get-ChildItem $out -Filter *.pdb -File -ErrorAction SilentlyContinue | Remove-Item -Force

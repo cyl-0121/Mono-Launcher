@@ -19,9 +19,9 @@
 | **GitHub Releases（主）** | [github.com/cyl-0121/Mono-Launcher/releases](https://github.com/cyl-0121/Mono-Launcher/releases) |
 | 国内镜像 | [ada1f3c4ba9a13ac3.app.workbuddy.host](https://ada1f3c4ba9a13ac3.app.workbuddy.host/?sharecode=2TEW6KGZWT) |
 
-下载 `MonoLauncher-win-x64.zip`（约 109 MB），解压后双击 `MonoLauncher.exe` 即可，**不需要安装 .NET**。
+下载 `MonoLauncher-win-x64.zip`（约 90 MB），解压后只有一个 `MonoLauncher.exe`，双击即可，**不需要安装 .NET**。
 
-> 压缩包里除了 `MonoLauncher.exe`，还有一个 `runtimes` 文件夹，是本地 AI 用的 llama.cpp 原生库。**请一起解压，不要只拷 exe**，否则「本地 AI」会提示推理组件缺失。
+> 单文件版首次启动会把内部资源解压到 `%TEMP%\.net\MonoLauncher\`，多花一两秒；之后启动走缓存。本地 AI 用的 llama.cpp 原生库也在里面，不用另外放文件夹。
 
 数据目录：`%APPDATA%\MonoLauncher`（存档、实例、配置都在这里，删程序不会丢）。
 
@@ -127,20 +127,20 @@ dotnet run --project src/MonoLauncher.App
 
 ```bash
 dotnet publish src/MonoLauncher.App -c Release -r win-x64 --self-contained true \
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true \
   -p:EnableCompressionInSingleFile=true -p:DebugType=None -o publish/win-x64
 ```
 
-打包发布包（产物统一压成 zip：`MonoLauncher.exe` + `runtimes/`，不带 pdb）：
+打包发布包（产物统一压成 zip，里面只有一个 exe，不带 pdb）：
 
 ```powershell
 Compress-Archive -Path publish/win-x64/* `
   -DestinationPath publish/MonoLauncher-win-x64.zip -CompressionLevel Optimal
 ```
 
-`publish/MonoLauncher-win-x64.zip` 约 109 MB，解压后是 `MonoLauncher.exe` 和 `runtimes/`，双击即可运行，**不需要安装 .NET**。
+`publish/MonoLauncher-win-x64.zip` 约 90 MB，解压后只有一个 `MonoLauncher.exe`，双击即可运行，**不需要安装 .NET**。
 
-> **为什么需要 runtimes**：单文件发布会把 llama.cpp 的原生库压进 exe，`runtimes/win-x64/native/avx2/` 这类子目录随之丢失，LLamaSharp 就报 `The type initializer for 'LLama.Native.NativeApi' threw an exception`。`scripts/build.ps1` 会在单文件发布后再执行一次普通发布，把 `runtimes/win-x64` 拷到 exe 旁边，`LocalLlamaService` 加载模型前会用 `NativeLibraryConfig.All.WithSearchDirectory` 显式注册这些目录。
+> **单文件与本地 AI 的坑**：`IncludeNativeLibrariesForSelfExtract` 只把原生库映射进内存，`runtimes/win-x64/native/avx2/` 这类变体子目录会丢，LLamaSharp 就报 `The type initializer for 'LLama.Native.NativeApi' threw an exception`。改用 `IncludeAllContentForSelfExtract` 后，整个包（含 runtimes 结构）解压到 `%TEMP%\.net\MonoLauncher\`，`AppContext.BaseDirectory` 指向解压目录，LLamaSharp 按默认路径即可找到 `llama.dll`；`LocalLlamaService` 再用 `NativeLibraryConfig.All.WithSearchDirectory` 显式注册各 CPU 变体，加载更稳。
 
 ---
 
@@ -211,8 +211,8 @@ website/
 - 局域网扫描与直连启动
 - Terracotta 二进制下载、启动、`/state` 轮询、优雅退出
 - 微软设备码申请（拿到 `user_code` 与 `verification_uri`）
-- **应用内自动更新全流程**：下载 109 MB → 解压 → 备份 → 替换 → 新程序正常启动
-- **本地 GGUF 推理**：1.0.5 起在真实发布目录（单文件 exe + 旁置 runtimes）实测加载 qwen2.5-1.5b 成功，CPU 与 Vulkan 双后端均可
+- **应用内自动更新全流程**：下载单文件包 → 解压 → 备份 → 替换 → 新程序正常启动
+- **本地 GGUF 推理**：1.0.5 起在真实的单文件发布包（`IncludeAllContentForSelfExtract`，自解压到 `%TEMP%`）实测加载 qwen2.5-1.5b 成功，CPU 与 Vulkan 双后端均可
 - 46 项单元测试（含启动参数合并、工具注册、宽松时间戳解析、Loader 仓库地址）
 
 **未验证（缺少对应条件，按公开协议实现）：**
@@ -230,7 +230,7 @@ website/
 2. 微软登录端点需要网络可达，部分网络环境要在设置里填代理。
 3. 自动更新要求程序所在目录可写；放在 `Program Files` 下会提示没有写入权限。
 4. 陶瓦联机的公共节点由 Terracotta 项目维护，本项目不担保其可用性。
-5. 单文件发布体积约 90 MB，zip 约 109 MB（多出来的部分是 `runtimes/` 里的 llama.cpp 原生库，CPU 与 Vulkan 双后端）。
+5. 单文件发布体积约 90 MB（zip 同量级），内含 CPU 与 Vulkan 双推理后端；首次启动要自解压到 `%TEMP%`，之后启动走缓存。
 6. 镜像站依赖第三方静态托管，可能要求分享码或延迟同步。
 
 ---
