@@ -87,17 +87,23 @@ public static class AppUpdater
             return (false, "下载失败：" + ex.Message);
         }
 
-        // 2) extract the exe next to the running one
+        // 2) unpack the whole package: the exe plus runtimes/ (llama.cpp native libraries used
+        //    by the local AI). Older builds shipped only the exe, so an in-place update has to
+        //    create the runtimes folder as well.
         progress.Report((1, "正在解压…"));
+        var pkgDir = Path.Combine(tempDir, "pkg");
         try
         {
-            using var zip = ZipFile.OpenRead(zipPath);
-            var entry = zip.Entries.FirstOrDefault(e =>
-                string.Equals(e.Name, "MonoLauncher.exe", StringComparison.OrdinalIgnoreCase));
+            if (Directory.Exists(pkgDir)) Directory.Delete(pkgDir, true);
+            ZipFile.ExtractToDirectory(zipPath, pkgDir, overwriteFiles: true);
+
+            var entry = Directory
+                .EnumerateFiles(pkgDir, "MonoLauncher.exe", SearchOption.AllDirectories)
+                .FirstOrDefault();
             if (entry is null)
                 return (false, "更新包里没有 MonoLauncher.exe，已放弃。");
             if (File.Exists(newExe)) File.Delete(newExe);
-            entry.ExtractToFile(newExe, overwrite: true);
+            File.Copy(entry, newExe, overwrite: true);
         }
         catch (Exception ex)
         {
@@ -135,6 +141,7 @@ public static class AppUpdater
         sb.AppendLine($"$new = '{Q(newExe)}'");
         sb.AppendLine($"$bak = '{Q(bakExe)}'");
         sb.AppendLine($"$zip = '{Q(zipPath)}'");
+        sb.AppendLine($"$pkg = '{Q(pkgDir)}'");
         // Wait for this very process to exit before touching the exe.
         sb.AppendLine("$procId = " + Environment.ProcessId + "");
         sb.AppendLine("for ($i = 0; $i -lt 240; $i++) {");
@@ -166,6 +173,15 @@ public static class AppUpdater
         sb.AppendLine("  Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("  exit 1");
+        sb.AppendLine("}");
+        // The native libraries sit in runtimes/ next to the exe; a fresh install creates them,
+        // an in-place update from an older build has to copy them over (llama.dll is only locked
+        // while a model is loaded, and this script runs after the process exited).
+        sb.AppendLine("$rtSrc = Join-Path $pkg 'runtimes'");
+        sb.AppendLine("$rtDst = Join-Path (Split-Path -Parent $exe) 'runtimes'");
+        sb.AppendLine("if (Test-Path -LiteralPath $rtSrc) {");
+        sb.AppendLine("  if (Test-Path -LiteralPath $rtDst) { Remove-Item -LiteralPath $rtDst -Recurse -Force -ErrorAction SilentlyContinue }");
+        sb.AppendLine("  Copy-Item -LiteralPath $rtSrc -Destination $rtDst -Recurse -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("}");
         sb.AppendLine("Start-Process -FilePath $exe");
         sb.AppendLine("Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue");

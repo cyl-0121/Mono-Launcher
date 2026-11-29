@@ -85,6 +85,9 @@ if ($Publish) {
     Remove-Item $sidecar -Recurse -Force
     Write-Host "已旁置 runtimes/win-x64（本地 AI 推理需要）" -ForegroundColor Green
 
+    # 符号文件不分发：SkiaSharp / HarfBuzz 的 pdb 有几 MB，对用户没用
+    Get-ChildItem $out -Filter *.pdb -File -ErrorAction SilentlyContinue | Remove-Item -Force
+
     $exe = Join-Path $out 'MonoLauncher.exe'
     Write-Host "`n产物: $exe" -ForegroundColor Green
     Write-Host ("大小: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
