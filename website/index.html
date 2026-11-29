@@ -265,13 +265,26 @@
     tag.style.display = text ? '' : 'none';
   }
 
-  // HEAD 探测本站安装包；不可用时把主按钮切到 GitHub，并给出提示
+  // HEAD 探测本站安装包：404 或大小和最新版对不上（镜像还没换包）时切到 GitHub
+  function parseSize(text) {
+    const m = /([\d.]+)\s*MB/i.exec(text || '');
+    return m ? Math.round(parseFloat(m[1]) * 1048576) : 0;
+  }
+
   function probeDownload(dl, latest) {
     if (!latest.github || !dl || dl === '#') return;
     fetch(dl, { method: 'HEAD', cache: 'no-store' })
       .then((r) => {
-        if (r.ok) return;
-        fallbackToGithub(r.status, latest);
+        if (!r.ok) {
+          fallbackToGithub('HTTP ' + r.status, latest);
+          return;
+        }
+        const len = Number(r.headers.get('content-length') || 0);
+        const expect = parseSize(latest.size);
+        // 镜像上的文件可能还是上个版本的安装包，大小差超过 1MB 就认为没同步
+        if (expect && len && Math.abs(len - expect) > 1048576) {
+          fallbackToGithub('镜像文件是旧版本', latest);
+        }
       })
       .catch(() => fallbackToGithub('网络错误', latest));
   }
@@ -284,7 +297,7 @@
     const tip = $('downloadTip');
     if (tip) {
       tip.style.display = '';
-      tip.textContent = '本站安装包暂时不可用（' + status + '），已切换到 GitHub 下载。若 GitHub 也打不开，请联系站长。';
+      tip.textContent = '本站镜像不可用或还没同步最新版（' + status + '），已切换到 GitHub 下载。若 GitHub 也打不开，请联系站长。';
     }
   }
 
@@ -364,14 +377,22 @@
       const localVersion = latestData?.latest?.version || '0.0.0';
       if (compare(tag, localVersion) <= 0) return; // 本地已经是最新
 
+      // 用 Release 里真实资产的大小，镜像文件大小对不上时页面会自动切 GitHub
+      const asset =
+        (rel.assets || []).find((a) => /\.zip$/i.test(a.name || '')) ||
+        (rel.assets || [])[0] ||
+        null;
+
       latestData.latest = {
         version: tag,
         date: (rel.published_at || '').slice(0, 10),
-        size: latestData.latest.size || '—',
+        size: asset && asset.size
+          ? (asset.size / 1048576).toFixed(1) + ' MB'
+          : latestData.latest.size || '—',
         sha256: '',
-        download: latestData.latest.download, // 仍指向本站镜像；文件缺失时页面会自动回退 GitHub
+        download: latestData.latest.download, // 仍指向本站镜像；文件缺失或是旧包时页面会自动回退 GitHub
         github:
-          (rel.assets && rel.assets[0] && rel.assets[0].browser_download_url) ||
+          (asset && asset.browser_download_url) ||
           rel.html_url ||
           latestData.latest.github,
         notes: (rel.body || '').trim() || '（该版本没有填写更新说明）',

@@ -1,15 +1,21 @@
 {
     "latest":  {
-                   "version":  "1.0.2",
-                   "date":  "2026-11-14",
-                   "size":  "68.3 MB",
-                   "sha256":  "4DF432A81972B6457C327F7627325A551BD28DC763469BBCB1FD92FF1BB00EF8",
-                   "download":  "https://ada1f3c4ba9a13ac3.app.workbuddy.host/downloads/MonoLauncher-win-x64.zip?sharecode=2TEW6KGZWT",
-                   "github":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.2/MonoLauncher-win-x64.zip",
-                   "notes":  "强制更新完善版。\n\n新增\n- 强制更新遮罩内显示下载进度条与状态文字（下载中 xx% / 已下载多少 MB），下载期间按钮禁用，避免重复点击\n\n修正\n- 强制更新点「更新」后界面没有任何反馈，看起来像卡住\n- 版本号提升到 1.0.2\n\n说明\n- 强制更新仍由 releases.json 的 latest.mandatory 控制，平时保持 false\n- 更新完重启后遮罩自动消失",
+                   "version":  "1.0.5",
+                   "date":  "2026-11-29",
+                   "size":  "133.6 MB",
+                   "sha256":  "AFAC118C2A45417E6BBC1BE71AE5A941AC53D9967B9407B01BA0A843D0C57F8F",
+                   "download":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip",
+                   "github":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip",
+                   "notes":  "修复本地 AI 无法加载模型。\n\n修复\n- 「一键部署 AI」报 The type initializer for 'LLama.Native.NativeApi' threw an exception：单文件发布把 llama.cpp 原生库压进 exe，avx/avx2/vulkan 子目录丢失。1.0.5 在 exe 旁附带 runtimes 目录，并在加载前显式注册。解压后请保留 runtimes 文件夹。\n- 原生库加载失败时给出可操作提示。\n\n更新按钮\n- 首页「检查并更新」立即可点：点击会等待或发起检查，查到新版本直接开始下载。\n- 修复检查完成后按钮仍灰的问题。\n- 更新检查 12 秒超时，网络不通不再卡 3 分钟。\n\n注意\n- 本次下载地址暂时指向 GitHub；镜像站同步安装包后可改回镜像地址。",
                    "mandatory":  false
                },
     "history":  [
+                    {
+                        "version":  "1.0.5",
+                        "date":  "2026-11-29",
+                        "size":  "133.6 MB",
+                        "download":  "https://github.com/cyl-0121/Mono-Launcher/releases/download/v1.0.5/MonoLauncher-win-x64.zip"
+                    },
                     {
                         "version":  "1.0.2",
                         "date":  "2026-11-14",
@@ -18,12 +24,6 @@
                     },
                     {
                         "version":  "1.0.1",
-                        "date":  "2026-11-14",
-                        "size":  "68.3 MB",
-                        "download":  "https://ada1f3c4ba9a13ac3.app.workbuddy.host/downloads/MonoLauncher-win-x64.zip?sharecode=2TEW6KGZWT"
-                    },
-                    {
-                        "version":  "1.0.0",
                         "date":  "2026-11-14",
                         "size":  "68.3 MB",
                         "download":  "https://ada1f3c4ba9a13ac3.app.workbuddy.host/downloads/MonoLauncher-win-x64.zip?sharecode=2TEW6KGZWT"
