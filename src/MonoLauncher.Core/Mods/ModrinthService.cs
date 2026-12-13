@@ -210,6 +210,48 @@ public sealed class ModrinthService
         };
     }
 
+    /// <summary>
+    /// Resolves many ids/slugs in one request (POST /v2/projects). Ids Modrinth does not know are
+    /// simply absent from the result, so callers can tell "unknown" from "network failure".
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, ModrinthProject>> GetProjectsAsync(
+        IReadOnlyCollection<string> idsOrSlugs,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, ModrinthProject>(StringComparer.OrdinalIgnoreCase);
+        var wanted = idsOrSlugs.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (wanted.Count == 0) return result;
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/projects")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(wanted), System.Text.Encoding.UTF8, "application/json")
+        };
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Modrinth 项目批量查询失败：HTTP {(int)response.StatusCode}");
+
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (JsonNode.Parse(text) is not JsonArray arr) return result;
+
+        foreach (var item in arr)
+        {
+            var project = new ModrinthProject
+            {
+                Id = item?["id"]?.GetValue<string>() ?? "",
+                Slug = item?["slug"]?.GetValue<string>() ?? "",
+                Title = item?["title"]?.GetValue<string>() ?? "",
+                Description = item?["description"]?.GetValue<string>() ?? "",
+                IconUrl = item?["icon_url"]?.GetValue<string>(),
+                Downloads = item?["downloads"]?.GetValue<long>() ?? 0
+            };
+            if (!string.IsNullOrWhiteSpace(project.Id)) result[project.Id] = project;
+            if (!string.IsNullOrWhiteSpace(project.Slug)) result[project.Slug] = project;
+        }
+        return result;
+    }
+
     private async Task<JsonNode?> GetJsonAsync(string url, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);

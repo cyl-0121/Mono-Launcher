@@ -298,19 +298,36 @@ public sealed class InstanceImporter
 
     private string ResolveInstalledVersionId(ImportCandidate candidate)
     {
-        // Prefer an already installed version that matches the imported one.
-        if (!string.IsNullOrWhiteSpace(candidate.Loader))
+        // Each loader names its version folder differently; guessing "neoforge-" for all of them
+        // pointed imported Fabric/Quilt instances at a version that does not exist.
+        if (!string.IsNullOrWhiteSpace(candidate.Loader) &&
+            !string.IsNullOrWhiteSpace(candidate.LoaderVersion))
         {
-            var candidateId = candidate.Loader == "neoforge" && candidate.LoaderVersion is not null
-                ? $"neoforge-{candidate.LoaderVersion}"
-                : $"{candidate.MinecraftVersion}-{candidate.Loader}-{candidate.LoaderVersion}";
-            if (File.Exists(_paths.VersionJson(candidateId))) return candidateId;
+            var loader = candidate.Loader!.ToLowerInvariant();
+            var loaderVersion = candidate.LoaderVersion!;
+            var mc = candidate.MinecraftVersion ?? "";
+
+            var candidateIds = loader switch
+            {
+                "neoforge" => new[] { $"neoforge-{loaderVersion}" },
+                "fabric" => new[] { $"fabric-loader-{loaderVersion}-{mc}", $"fabric-{loaderVersion}" },
+                "quilt" => new[] { $"quilt-loader-{loaderVersion}-{mc}", $"quilt-{loaderVersion}" },
+                "forge" => new[] { $"{mc}-forge-{loaderVersion}", $"forge-{loaderVersion}" },
+                _ => Array.Empty<string>()
+            };
+
+            foreach (var id in candidateIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id) && File.Exists(_paths.VersionJson(id))) return id;
+            }
         }
+
         if (!string.IsNullOrWhiteSpace(candidate.MinecraftVersion) &&
             File.Exists(_paths.VersionJson(candidate.MinecraftVersion!)))
             return candidate.MinecraftVersion!;
-        return candidate.Loader is not null && candidate.LoaderVersion is not null
-            ? $"neoforge-{candidate.LoaderVersion}"
-            : candidate.MinecraftVersion ?? "1.21.1";
+
+        // Nothing matched on disk: fall back to the plain Minecraft version rather than inventing
+        // a loader id that certainly does not exist (the user can install the loader later).
+        return candidate.MinecraftVersion ?? "1.21.1";
     }
 }

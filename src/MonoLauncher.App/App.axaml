@@ -4,5 +4,7 @@
              RequestedThemeVariant="Dark">
   <Application.Styles>
     <FluentTheme />
+    <!-- Shared component styling, so dialogs and secondary windows get the same black/white look. -->
+    <StyleInclude Source="avares://MonoLauncher/Assets/Styles/Shared.axaml" />
   </Application.Styles>
 </Application>

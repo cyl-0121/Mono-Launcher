@@ -161,6 +161,9 @@ public sealed class DownloadEngine : IDisposable
         Interlocked.Exchange(ref _completed, 0);
         Interlocked.Exchange(ref _failed, 0);
         Interlocked.Exchange(ref _active, 0);
+        // _total is bumped per file by RunGuarded; leaving it set made a second batch report
+        // both batches added together, so progress started mid-way and never reached 100%.
+        Interlocked.Exchange(ref _total, 0);
         _failures.Clear();
         _totalBytes = work.Sum(w => w.Size ?? 0);
 
@@ -397,8 +400,9 @@ public sealed class DownloadEngine : IDisposable
         }
         else if (existing > 0 && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
-            // Likely already complete; treat as success and let the hash decide.
-            existing = new FileInfo(partPath).Length;
+            // Likely already complete. Return without opening the stream: falling through used to
+            // set mode=Create (because the status is not 206) and truncate the finished .part.
+            return;
         }
         else
         {

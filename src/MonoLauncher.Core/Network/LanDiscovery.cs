@@ -22,6 +22,17 @@ public sealed class LanDiscovery
 
     public async Task<IReadOnlyList<LanServer>> DiscoverAsync(TimeSpan duration, CancellationToken ct = default)
     {
+        var (servers, _) = await DiscoverWithErrorAsync(duration, ct).ConfigureAwait(false);
+        return servers;
+    }
+
+    /// <summary>
+    /// Same scan but also reports why it produced nothing. Callers can then tell the user
+    /// "port 4445 is busy" instead of the misleading "no room found, ask your friend to open LAN".
+    /// </summary>
+    public async Task<(IReadOnlyList<LanServer> Servers, string? Error)> DiscoverWithErrorAsync(
+        TimeSpan duration, CancellationToken ct = default)
+    {
         var found = new Dictionary<string, LanServer>(StringComparer.OrdinalIgnoreCase);
         using var client = new UdpClient();
         client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
@@ -30,11 +41,14 @@ public sealed class LanDiscovery
             client.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
             client.JoinMulticastGroup(Group);
         }
-        catch
+        catch (Exception ex)
         {
-            // Some adapters refuse multicast; fall back to an ephemeral port (only works if the
-            // broadcast is also sent to that port, which is rare). Return empty rather than throw.
-            return Array.Empty<LanServer>();
+            // Report the real reason: another launcher may be holding 4445, or the adapter does
+            // not support multicast. Saying "nothing found" sent users down the wrong path.
+            var reason = ex is SocketException se && se.SocketErrorCode == SocketError.AddressAlreadyInUse
+                ? $"UDP {Port} 端口被占用（可能另一个启动器正在扫描），请关掉后重试"
+                : $"无法监听 LAN 广播（{ex.Message}），可能是网卡不支持组播";
+            return (Array.Empty<LanServer>(), reason);
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -68,6 +82,6 @@ public sealed class LanDiscovery
             try { client.DropMulticastGroup(Group); } catch { }
         }
 
-        return found.Values.OrderBy(s => s.Motd).ToList();
+        return (found.Values.OrderBy(s => s.Motd).ToList(), null);
     }
 }

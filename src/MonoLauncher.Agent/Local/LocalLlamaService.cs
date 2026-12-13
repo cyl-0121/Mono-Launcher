@@ -214,6 +214,18 @@ public sealed class LocalLlamaService : IDisposable
         SetStatus(new LocalModelStatus { State = LocalModelState.Idle });
     }
 
+    /// <summary>
+    /// Non-blocking variant for UI threads. <see cref="Unload"/> waits on the load gate, so
+    /// calling it while a model was still loading froze the window for the whole load.
+    /// </summary>
+    public async Task UnloadAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try { UnloadInternal(); }
+        finally { _gate.Release(); }
+        SetStatus(new LocalModelStatus { State = LocalModelState.Idle });
+    }
+
     private void UnloadInternal()
     {
         _executor = null;

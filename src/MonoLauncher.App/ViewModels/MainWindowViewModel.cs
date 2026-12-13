@@ -2,6 +2,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MonoLauncher.App.Services;
+using MonoLauncher.Core.Launch;
 
 namespace MonoLauncher.App.ViewModels;
 
@@ -34,6 +35,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private double _forcedUpdateProgress;
     [ObservableProperty] private bool _forcedUpdateBusy;
 
+    /// <summary>Title-bar version label, taken from the assembly instead of a hard-coded "v0.9".</summary>
+    public string VersionText => AppVersion.Display;
+
     public HomeViewModel Home { get; }
     public AgentViewModel Agent { get; }
     public VersionsViewModel Versions { get; }
@@ -56,6 +60,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Logs = new LogsViewModel();
         Settings = new SettingsViewModel();
         TierText = PerformanceState.TierDisplay;
+
+        // Keep the instance page's "实时日志" affordance in sync with the actual running games.
+        GameSessionRegistry.Changed += () =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => Instances.RefreshRunningState());
 
         PerformanceState.TierChanged += _ => Dispatcher.UIThread.Post(() => TierText = PerformanceState.TierDisplay);
         Home.PropertyChanged += (_, e) =>

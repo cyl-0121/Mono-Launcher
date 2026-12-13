@@ -217,10 +217,29 @@ public sealed class LocalAiDeployer
             catch (Exception ex)
             {
                 errors.Add($"{new Uri(url).Host}: {ex.Message}");
+                // Drop every shard of the failed attempt. Leaving them behind poisoned the next
+                // source: its resumed offsets no longer matched, so the 4 GB download could never
+                // finish (the size check kept failing forever).
+                CleanupPartials(part);
                 progress?.Report(new LocalDeployProgress(0, 0, spec.SizeBytes, "该下载源失败，尝试下一个…"));
             }
         }
         throw new InvalidOperationException("模型下载失败：\n" + string.Join("\n", errors));
+    }
+
+    /// <summary>Deletes the merged .part file and all parallel shards for a failed attempt.</summary>
+    private static void CleanupPartials(string partFile)
+    {
+        for (var i = 0; i < ParallelParts; i++)
+        {
+            try
+            {
+                var shard = partFile + "." + i;
+                if (File.Exists(shard)) File.Delete(shard);
+            }
+            catch { /* best effort */ }
+        }
+        try { if (File.Exists(partFile)) File.Delete(partFile); } catch { }
     }
 
     /// <summary>Number of parallel range requests. hf-mirror/ModelScope both answer 206, so this multiplies throughput.</summary>

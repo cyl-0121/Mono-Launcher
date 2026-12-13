@@ -98,6 +98,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _dataDirectory = "";
     [ObservableProperty] private string _updateRepository = "";
     [ObservableProperty] private string _downloadSiteUrl = "";
+    /// <summary>Index into <see cref="GcModes"/>, mirroring PCL's "LaunchAdvanceGC".</summary>
+    [ObservableProperty] private int _gcModeIndex = 1;
+    [ObservableProperty] private string _gcFlagsPreview = "";
+
+    public ObservableCollection<string> GcModes { get; } = new()
+    {
+        "自动（Java 21+ 分代 ZGC，20- 用 G1）",
+        "Java 21+ 用分代 ZGC，其余用 G1",
+        "只用 G1GC",
+        "不指定（我自己写参数）",
+        "优化的 G1GC（Aikar 风格）"
+    };
 
     public SettingsViewModel()
     {
@@ -115,9 +127,21 @@ public sealed partial class SettingsViewModel : ObservableObject
         AiStreamFlushMs = s.AiStreamFlushMs;
         UpdateRepository = s.UpdateRepository;
         DownloadSiteUrl = s.DownloadSiteUrl;
+        GcModeIndex = Math.Clamp(s.GcMode, 0, 4);
         DataDirectory = AppServices.Paths.Root;
         foreach (var rt in AppServices.Java.Cached) JavaRuntimes.Add(rt);
+        RefreshGcPreview();
     }
+
+    /// <summary>Shows the exact JVM flags PCL's policy would emit, so the choice is not abstract.</summary>
+    private void RefreshGcPreview()
+    {
+        var flags = MonoLauncher.Core.Java.MemoryAdvisor.BuildGcArguments(
+            (MonoLauncher.Core.Java.GcMode)Math.Clamp(GcModeIndex, 0, 4), 21);
+        GcFlagsPreview = flags.Count == 0 ? "（不添加任何 GC 参数）" : string.Join("  ", flags);
+    }
+
+    partial void OnGcModeIndexChanged(int value) => RefreshGcPreview();
 
     [RelayCommand]
     private void Save()
@@ -128,6 +152,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             s.MinMemoryMb = Math.Max(256, MinMemoryMb);
             s.MaxMemoryMb = Math.Max(s.MinMemoryMb + 256, MaxMemoryMb);
             s.OptimizeJvmArguments = OptimizeJvmArguments;
+            s.GcMode = Math.Clamp(GcModeIndex, 0, 4);
             s.DownloadConcurrency = Math.Clamp(DownloadConcurrency, 1, 32);
             s.ProxyUrl = string.IsNullOrWhiteSpace(ProxyUrl) ? null : ProxyUrl;
             s.UseMirror = UseMirror;
@@ -147,12 +172,18 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void OptimizeMemory()
     {
-        var plan = MonoLauncher.Core.Java.MemoryAdvisor.Recommend();
+        // PCL algorithm: size the heap from *available* memory (not total) and the mod count,
+        // then pick ZGC/G1GC from the Java version. The old advisor used fixed brackets of
+        // total memory, which over-allocated on machines that already had little free RAM.
+        var gcMode = (MonoLauncher.Core.Java.GcMode)Math.Clamp(GcModeIndex, 0, 4);
+        var plan = MonoLauncher.Core.Java.MemoryAdvisor.Recommend(
+            modCount: 0, modable: false, javaMajor: 21, gcMode: gcMode);
+
         MinMemoryMb = plan.MinMb;
         MaxMemoryMb = plan.MaxMb;
         OptimizeJvmArguments = true;
         Save();
-        StatusText = $"内存优化已保存：{plan.MinMb}-{plan.MaxMb} MB（物理内存 {plan.TotalText}）+ G1 调优";
+        StatusText = plan.Note;
     }
 
     [RelayCommand]

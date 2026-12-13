@@ -125,17 +125,28 @@ public sealed class JavaScanner
         foreach (var p in CommonFolderCandidates(paths))
             candidates.Add(p);
 
+        // Probing spawns a real java.exe per candidate and each can take seconds, so the old
+        // serial loop made the first launch look frozen. Bounded concurrency keeps the UI
+        // responsive without hammering the disk with 20 processes at once.
         var found = new List<JavaRuntime>();
-        int i = 0;
-        foreach (var candidate in candidates)
-        {
-            ct.ThrowIfCancellationRequested();
-            progress?.Report($"正在检测 {Path.GetFileName(Path.GetDirectoryName(candidate))} …");
-            i++;
-            var rt = await ProbeAsync(candidate, ct).ConfigureAwait(false);
-            if (rt is not null && !found.Any(f => string.Equals(f.ExecutablePath, rt.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
-                found.Add(rt);
-        }
+        var gate = new object();
+        var detected = 0;
+
+        await Parallel.ForEachAsync(
+            candidates,
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+            async (candidate, token) =>
+            {
+                var index = Interlocked.Increment(ref detected);
+                progress?.Report($"正在检测 {Path.GetFileName(Path.GetDirectoryName(candidate))} …（{index}/{candidates.Count}）");
+                var rt = await ProbeAsync(candidate, token).ConfigureAwait(false);
+                if (rt is null) return;
+                lock (gate)
+                {
+                    if (!found.Any(f => string.Equals(f.ExecutablePath, rt.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+                        found.Add(rt);
+                }
+            }).ConfigureAwait(false);
 
         found.Sort((a, b) => a.MajorVersion != b.MajorVersion
             ? b.MajorVersion.CompareTo(a.MajorVersion)

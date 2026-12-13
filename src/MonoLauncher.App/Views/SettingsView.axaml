@@ -19,7 +19,7 @@
           <StackPanel Spacing="10">
             <TextBlock Text="Java 与内存" Classes="h2" />
             <TextBlock Text="Java 路径（留空自动检测）" Classes="muted" />
-            <TextBox Classes="field" Text="{Binding JavaPath}" Watermark="C:\\Program Files\\Java\\jdk-21\\bin\\java.exe" />
+            <TextBox Classes="field" Text="{Binding JavaPath}" PlaceholderText="C:\\Program Files\\Java\\jdk-21\\bin\\java.exe" />
             <Button Classes="ghost" Content="重新扫描 Java" Command="{Binding ScanJavaCommand}" HorizontalAlignment="Left" />
             <ListBox ItemsSource="{Binding JavaRuntimes}" Background="Transparent" MaxHeight="120">
               <ListBox.ItemTemplate>
@@ -41,9 +41,13 @@
                 <NumericUpDown Value="{Binding MaxMemoryMb}" Minimum="512" Maximum="65536" Increment="512" />
               </StackPanel>
             </Grid>
-            <CheckBox Content="启用 G1 内存优化参数（PCL 风格调优）"
+            <CheckBox Content="启用 GC 参数优化（按 Java 版本自动选 ZGC / G1GC）"
                       IsChecked="{Binding OptimizeJvmArguments}" Foreground="#B0B0B0" />
-            <Button Classes="ghost" Content="⚡ 一键内存优化（按本机内存自动分配）"
+            <TextBlock Text="GC 策略" Classes="muted" />
+            <ComboBox Classes="field" ItemsSource="{Binding GcModes}" SelectedIndex="{Binding GcModeIndex}" />
+            <TextBlock Text="{Binding GcFlagsPreview}" Classes="muted" TextWrapping="Wrap"
+                       FontFamily="Cascadia Mono, Consolas, monospace" FontSize="11" />
+            <Button Classes="ghost" Content="⚡ 一键内存优化（按 PCL 算法自动分配）"
                     Command="{Binding OptimizeMemoryCommand}" HorizontalAlignment="Left" />
           </StackPanel>
         </controls:GlassCard>

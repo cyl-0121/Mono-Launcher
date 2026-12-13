@@ -35,8 +35,11 @@ public sealed partial class NetworkViewModel : ObservableObject
     [ObservableProperty] private string _tcHint = "陶瓦联机：创建房间获得房间码，好友输入房间码即可加入。";
     [ObservableProperty] private bool _tcBusy;
     [ObservableProperty] private bool _tcRunning;
+    /// <summary>Read-only projection of TcUrl; the partial method below keeps it in sync.</summary>
     public bool TcHasUrl => !string.IsNullOrWhiteSpace(TcUrl);
     [ObservableProperty] private bool _tcInRoom;
+
+    partial void OnTcUrlChanged(string? value) => OnPropertyChanged(nameof(TcHasUrl));
 
     public NetworkViewModel(InstancesViewModel instances, Action<string> navigate)
     {
@@ -128,6 +131,9 @@ public sealed partial class NetworkViewModel : ObservableObject
     private async Task ResetRoomAsync()
     {
         await _terracotta.ResetAsync();
+        // Terracotta restarts its state counter at 0 after a reset, so the previous high-water
+        // mark must be dropped or every later state looks "out of order" and gets ignored.
+        _lastIndex = -1;
         TcRoom = null;
         TcUrl = null;
         TcProfiles.Clear();
@@ -186,18 +192,28 @@ public sealed partial class NetworkViewModel : ObservableObject
         return ok;
     }
 
+    private EventHandler? _pollTick;
+
     private void StartPolling()
     {
         if (_pollTimer is not null) return;
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _pollTimer.Tick += async (_, _) => await PollAsync();
+        _pollTick = async (_, _) => await PollAsync();
+        _pollTimer.Tick += _pollTick;
         _pollTimer.Start();
     }
 
     private void StopPolling()
     {
-        _pollTimer?.Stop();
-        _pollTimer = null;
+        if (_pollTimer is not null)
+        {
+            // Stop() alone left the Tick handler alive, so the timer object (and the view model
+            // it captures) could never be collected after a page switch.
+            _pollTimer.Stop();
+            if (_pollTick is not null) _pollTimer.Tick -= _pollTick;
+            _pollTick = null;
+            _pollTimer = null;
+        }
         _lastIndex = -1;
     }
 
@@ -244,13 +260,22 @@ public sealed partial class NetworkViewModel : ObservableObject
         StatusText = "正在监听局域网广播（3 秒）…";
         try
         {
-            var found = await new LanDiscovery().DiscoverAsync(TimeSpan.FromSeconds(3));
+            var (found, scanError) = await new LanDiscovery().DiscoverWithErrorAsync(TimeSpan.FromSeconds(3));
             Servers.Clear();
             foreach (var s in found) Servers.Add(s);
             SelectedServer = Servers.FirstOrDefault();
-            StatusText = found.Count == 0
-                ? "没有发现房间。请确认对方在游戏里点了「对局域网开放」，且与本机在同一网络。"
-                : $"发现 {found.Count} 个局域网房间";
+            if (scanError is not null)
+            {
+                // Real reason (port busy / no multicast) instead of the generic "nothing found".
+                ErrorText = scanError;
+                StatusText = "扫描未能开始";
+            }
+            else
+            {
+                StatusText = found.Count == 0
+                    ? "没有发现房间。请确认对方在游戏里点了「对局域网开放」，且与本机在同一网络。"
+                    : $"发现 {found.Count} 个局域网房间";
+            }
         }
         catch (Exception ex)
         {

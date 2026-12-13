@@ -162,7 +162,9 @@ public static class LaunchArguments
             WorkingDirectory = o.GameDirectory,
             Arguments = args,
             MainClass = version.MainClass ?? "",
-            CommandLinePreview = BuildPreview(o.JavaPath, args)
+            // The preview embeds the real access token, so it must be redacted before it can
+            // reach a log file, the UI, or a crash report.
+            CommandLinePreview = RedactCommandLine(BuildPreview(o.JavaPath, args))
         };
     }
 

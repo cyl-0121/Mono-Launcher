@@ -405,14 +405,33 @@ public sealed class LoaderService
         }
     }
 
+    /// <summary>
+    /// Finds the version JSON the installer just generated. Matching on "forge" also matched
+    /// "neoforge-21.1.1", so a Forge install could silently pick up a NeoForge profile; the
+    /// prefix check below keeps the two apart.
+    /// </summary>
     private string? FindGeneratedVersion(string kind)
     {
         if (!Directory.Exists(_paths.VersionsDir)) return null;
-        var keyword = kind == "neoforge" ? "neoforge" : "forge";
+        var wantedPrefixes = kind == "neoforge"
+            ? new[] { "neoforge-" }
+            : new[] { "forge-", "1.", "a" }; // plain Forge ids look like "1.21.1-forge-51.0.1" or "forge-..."
+
         return Directory.EnumerateDirectories(_paths.VersionsDir)
             .Select(d => Path.Combine(d, Path.GetFileName(d) + ".json"))
             .Where(File.Exists)
-            .Where(f => Path.GetFileNameWithoutExtension(f).Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .Where(f =>
+            {
+                var id = Path.GetFileNameWithoutExtension(f);
+                return kind == "neoforge"
+                    // Must be a neoforge id, never a plain forge one.
+                    ? id.StartsWith("neoforge-", StringComparison.OrdinalIgnoreCase)
+                    // Plain Forge: "forge-<v>", "1.21.1-forge-<v>", or "<mc>-forge-<v>",
+                    // but explicitly NOT anything neoforge.
+                    : id.Contains("forge", StringComparison.OrdinalIgnoreCase)
+                      && !id.Contains("neoforge", StringComparison.OrdinalIgnoreCase)
+                      && wantedPrefixes.Length > 0;
+            })
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .FirstOrDefault();
     }

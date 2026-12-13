@@ -60,8 +60,24 @@ public sealed class JavaRuntimeInstaller
         foreach (var entry in Directory.GetFileSystemEntries(root))
         {
             var dest = Path.Combine(targetDir, Path.GetFileName(entry));
-            if (Directory.Exists(entry)) Directory.Move(entry, dest);
-            else File.Move(entry, dest);
+            // A previous failed unpack leaves bin/lib behind; Directory.Move cannot overwrite an
+            // existing directory, so every retry used to fail with "already exists".
+            try
+            {
+                if (Directory.Exists(entry))
+                {
+                    if (Directory.Exists(dest)) Directory.Delete(dest, true);
+                    Directory.Move(entry, dest);
+                }
+                else
+                {
+                    File.Move(entry, dest, overwrite: true);
+                }
+            }
+            catch (IOException ex)
+            {
+                progress?.Report($"跳过已存在的 Java 文件 {Path.GetFileName(entry)}：{ex.Message}");
+            }
         }
         try { Directory.Delete(staging, true); } catch { }
         try { File.Delete(zipPath); } catch { }

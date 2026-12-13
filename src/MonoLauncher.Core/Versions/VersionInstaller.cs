@@ -35,6 +35,12 @@ public sealed class VersionInstaller
     private readonly AppPaths _paths;
     private readonly VersionListService _versions;
 
+    /// <summary>
+    /// Non-fatal problems found while installing (corrupt natives jar, skipped path-traversal
+    /// entry). Callers can surface these instead of reporting a clean "installation complete".
+    /// </summary>
+    public List<string> InstallWarnings { get; } = new();
+
     public VersionInstaller(AppPaths paths, VersionListService versions)
     {
         _paths = paths;
@@ -338,20 +344,31 @@ public sealed class VersionInstaller
                 try
                 {
                     using var archive = ZipFile.OpenRead(jar);
+                    var root = Path.GetFullPath(nativesDir);
                     foreach (var entry in archive.Entries)
                     {
                         ct.ThrowIfCancellationRequested();
                         if (string.IsNullOrEmpty(entry.Name)) continue; // directory
                         if (excludes.Any(e => entry.FullName.StartsWith(e, StringComparison.OrdinalIgnoreCase)))
                             continue;
-                        var dest = Path.Combine(nativesDir, entry.FullName);
+                        // Zip Slip guard: a hostile or corrupt jar must not be able to write
+                        // outside the natives folder with "..\..\" entries.
+                        var dest = Path.GetFullPath(Path.Combine(root, entry.FullName));
+                        if (!dest.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(dest, root, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
                         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                         entry.ExtractToFile(dest, overwrite: true);
                     }
                 }
-                catch (InvalidDataException)
+                catch (InvalidDataException ex)
                 {
-                    // corrupt jar: it will be re-validated on the next install
+                    // A corrupt natives jar used to be swallowed, leaving the install "successful"
+                    // but the game failing later with UnsatisfiedLinkError. Record it so the
+                    // failure is at least visible in the log instead of silently disappearing.
+                    InstallWarnings.Add($"原生库压缩包损坏，已跳过：{Path.GetFileName(jar)}（{ex.Message}）");
                 }
             }
         }, ct).ConfigureAwait(false);

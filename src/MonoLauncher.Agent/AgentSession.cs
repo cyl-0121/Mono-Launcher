@@ -178,7 +178,22 @@ public sealed class AgentSession
                 var (risk, requiresConfirm) = DescribeRisk(call.FunctionName);
                 yield return new AgentToolCall(call.Id, call.FunctionName, json, risk.ToString(), requiresConfirm);
 
-                if (requiresConfirm && _options.EnableTools)
+                // "Tools disabled" must disable execution, not just skip the approval prompt.
+                // The old single condition let launch_instance / deploy_environment run
+                // unattended whenever EnableTools was false.
+                if (!_options.EnableTools)
+                {
+                    _history.Add(new ChatMessageContent(AuthorRole.Tool,
+                        new ChatMessageContentItemCollection
+                        {
+                            new FunctionResultContent(call.FunctionName, call.PluginName, call.Id,
+                                "工具调用已被禁用（设置中的 EnableTools = false），请告知用户改用手动操作。")
+                        }));
+                    yield return new AgentToolResult(call.Id, call.FunctionName, false, "工具已禁用");
+                    continue;
+                }
+
+                if (requiresConfirm)
                 {
                     var approved = await _approval.ApproveAsync(new ToolCallRequest
                     {

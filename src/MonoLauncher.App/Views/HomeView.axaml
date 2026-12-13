@@ -24,19 +24,56 @@
                        FontSize="28" FontWeight="SemiBold" Foreground="#FFFFFF"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
+
+          <!-- 实例与其版本合并成同一个选择器：选中实例即选中版本，不再需要单独的「版本」页 -->
           <ComboBox Classes="field" HorizontalAlignment="Stretch" MinHeight="46"
                     ItemsSource="{Binding Instances}" SelectedItem="{Binding SelectedInstance}"
-                    PlaceholderText="选择实例">
+                    PlaceholderText="选择实例（版本随实例）">
             <ComboBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel>
-                  <TextBlock Text="{Binding Name}" />
-                  <TextBlock Text="{Binding VersionText}" FontSize="10" Foreground="#8A8A8A" />
-                </StackPanel>
+                <!-- 不加 MinWidth：空的选择框会把占位模板撑成一个空方块 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinWidth="200">
+                  <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" FontSize="13" />
+                    <TextBlock Text="{Binding LastPlayedText}" FontSize="10" Foreground="#8A8A8A" />
+                  </StackPanel>
+                  <Border Grid.Column="1" Background="#141414" BorderBrush="#2A2A2A" BorderThickness="1"
+                          CornerRadius="5" Padding="6,2" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding PickerText}" FontSize="10" Foreground="#B0B0B0" />
+                  </Border>
+                </Grid>
               </DataTemplate>
             </ComboBox.ItemTemplate>
           </ComboBox>
+
           <TextBlock Text="{Binding LaunchHint}" Classes="muted" TextWrapping="Wrap" HorizontalAlignment="Center" />
+
+          <!-- 一键开服 -->
+          <Expander Header="🖥 一键开服" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8" Margin="0,8,0,0">
+              <TextBlock Classes="muted" TextWrapping="Wrap"
+                         Text="用所选实例的 Minecraft 版本下载官方服务端并启动。已存在的服务端目录会直接复用，不会覆盖 world 与配置。" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="端口" Classes="muted" />
+                  <NumericUpDown Value="{Binding ServerPort}" Minimum="1024" Maximum="65535" Increment="1"
+                                 FormatString="0" />
+                </StackPanel>
+                <CheckBox Grid.Column="1" Content="同意 EULA" IsChecked="{Binding AcceptEula}"
+                          VerticalAlignment="Bottom" Margin="0,0,0,6" />
+              </Grid>
+              <Button Classes="primary" Content="▶ 一键开服" HorizontalAlignment="Stretch"
+                      Command="{Binding StartServerCommand}"
+                      IsEnabled="{Binding !IsServerRunning}" />
+              <Button Classes="ghost" Content="停止服务端（保存后关闭）" HorizontalAlignment="Stretch"
+                      Command="{Binding StopServerCommand}"
+                      IsVisible="{Binding IsServerRunning}" />
+              <TextBlock Text="{Binding ServerHint}" Classes="muted" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding ServerStatus}" Classes="muted" TextWrapping="Wrap" FontSize="10" />
+              <Button Classes="ghost" Content="打开服务端目录" HorizontalAlignment="Left" Padding="10,4"
+                      Command="{Binding OpenServerFolderCommand}" />
+            </StackPanel>
+          </Expander>
         </StackPanel>
 
         <StackPanel Grid.Row="3" Spacing="10">
@@ -52,8 +89,24 @@
             </StackPanel>
           </Button>
 
-          <Button Classes="ghost" Content="版本选择" HorizontalAlignment="Stretch" Height="40"
-                  Command="{Binding GoVersionsCommand}" />
+          <!-- 实例管理并入首页：新建 / 导入 / 打开目录 / 移除，不再需要单独的「版本」页 -->
+          <Expander Header="⚙ 实例管理" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8" Margin="0,8,0,0">
+              <TextBlock Classes="muted" TextWrapping="Wrap"
+                         Text="每个实例拥有独立的游戏目录。新建后会自动出现在上方的实例选择器里。" />
+              <TextBox Classes="field" PlaceholderText="实例名称（可留空）" Text="{Binding NewName}" />
+              <ComboBox Classes="field" ItemsSource="{Binding InstalledVersions}"
+                        SelectedItem="{Binding NewVersion}" PlaceholderText="选择已安装版本" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="primary" Content="新建" Command="{Binding CreateCommand}" />
+                <Button Classes="ghost" Content="打开目录" Command="{Binding OpenFolderCommand}" />
+                <Button Classes="ghost" Content="移入回收站" Command="{Binding DeleteCommand}" />
+              </StackPanel>
+              <TextBlock Text="{Binding InstanceStatusText}" Classes="muted" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding InstanceErrorText}" Foreground="#C62828" FontSize="11"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Expander>
         </StackPanel>
       </Grid>
     </Border>

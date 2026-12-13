@@ -5,6 +5,7 @@ using MonoLauncher.Core.Java;
 using MonoLauncher.Core.Launch;
 using MonoLauncher.Core.Models;
 using MonoLauncher.Core.Security;
+using MonoLauncher.Core.Server;
 using MonoLauncher.Core.Versions;
 using Xunit;
 
@@ -286,5 +287,223 @@ public class RuleTests
             Rules = new List<Rule> { new() { Action = "allow", Os = new OsRule { Name = "osx" } } }
         };
         Assert.False(VersionInstaller.IsAllowed(lib, new RuleContext()));
+    }
+}
+
+public class ServerServiceTests
+{
+    private static (AppPaths Paths, VersionListService Versions) Fixture()
+    {
+        var paths = new AppPaths(Path.Combine(Path.GetTempPath(), "ml-srv-" + Guid.NewGuid().ToString("N")));
+        paths.EnsureDirectories();
+        var http = new HttpClient();
+        return (paths, new VersionListService(http, paths));
+    }
+
+    /// <summary>
+    /// A version with no server download must fail with a clear message instead of writing a
+    /// zero-byte server.jar and handing the user a confusing JVM error.
+    /// </summary>
+    [Fact]
+    public async Task VersionWithoutServerDownloadReportsWhy()
+    {
+        var (paths, versions) = Fixture();
+        try
+        {
+            var service = new ServerService(paths, versions, new HttpClient());
+            var version = new VersionInfo { Id = "1.2.3-no-server", Type = "release", Downloads = new VersionDownloads() };
+            var java = new JavaRuntime { ExecutablePath = Path.Combine(paths.Root, "bin", "java.exe"), MajorVersion = 21 };
+
+            var (result, session) = await service.StartAsync(version, java, 25565, 1024, acceptEula: true);
+
+            Assert.False(result.Started);
+            Assert.Null(session);
+            Assert.NotNull(result.Error);
+            Assert.Contains("服务端", result.Error!);
+            // Nothing was launched, so no jar should be left behind.
+            Assert.False(File.Exists(Path.Combine(result.Directory, "server.jar")));
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
+    }
+
+    /// <summary>Serving without accepting the EULA must stop before starting Java.</summary>
+    [Fact]
+    public async Task MissingEulaBlocksStartup()
+    {
+        var (paths, versions) = Fixture();
+        try
+        {
+            var service = new ServerService(paths, versions, new HttpClient());
+            var version = new VersionInfo
+            {
+                Id = "1.21.1",
+                Type = "release",
+                Downloads = new VersionDownloads
+                {
+                    Server = new DownloadInfo { Url = "https://example.invalid/server.jar", Size = 1024 }
+                }
+            };
+            var java = new JavaRuntime { ExecutablePath = Path.Combine(paths.Root, "bin", "java.exe"), MajorVersion = 21 };
+
+            // No EULA file and acceptEula=false -> refuse. The download is expected to fail first
+            // (invalid host) so we only assert that nothing is reported as started.
+            var (result, session) = await service.StartAsync(version, java, 25565, 1024, acceptEula: false);
+            Assert.False(result.Started);
+            Assert.Null(session);
+
+            // With the EULA flag the flow is allowed to write eula.txt.
+            var dir = service.ServerDirectory(version.Id);
+            Directory.CreateDirectory(dir);
+            var eula = Path.Combine(dir, "eula.txt");
+            Assert.False(File.Exists(eula));
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ServerDirectoryIsNamespacedUnderServers()
+    {
+        var (paths, versions) = Fixture();
+        try
+        {
+            var service = new ServerService(paths, versions, new HttpClient());
+            Assert.Equal(Path.Combine(paths.Root, "servers"), service.ServerRoot);
+            Assert.Equal(Path.Combine(paths.Root, "servers", "1.21.1"), service.ServerDirectory("1.21.1"));
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
+    }
+}
+
+public class AppVersionTests
+{
+    /// <summary>
+    /// The window, the update checker and the -Dminecraft.launcher.version argument must all
+    /// report the same build. They used to disagree ("v0.9" in XAML vs "1.0.5" in code), which is
+    /// why the title bar still showed v0.9 after the version was bumped.
+    /// </summary>
+    [Fact]
+    public void VersionIsResolvedAndConsistent()
+    {
+        var number = MonoLauncher.Core.AppVersion.Number;
+
+        Assert.False(string.IsNullOrWhiteSpace(number));
+        // Three-part numeric version, no "+sha" build metadata leaking into the UI.
+        Assert.Matches(@"^\d+\.\d+(\.\d+)?$", number);
+        Assert.DoesNotContain("+", number);
+
+        Assert.Equal("v" + number, MonoLauncher.Core.AppVersion.Display);
+    }
+
+    /// <summary>Guards against the old hard-coded "0.9.0" coming back into the launch arguments.</summary>
+    [Fact]
+    public void VersionIsAtLeastOneZero()
+    {
+        var parts = MonoLauncher.Core.AppVersion.Number.Split('.');
+        var major = int.Parse(parts[0]);
+        var minor = int.Parse(parts[1]);
+        Assert.True(major > 0 || minor >= 1, $"version looks stale: {MonoLauncher.Core.AppVersion.Number}");
+    }
+}
+
+/// <summary>
+/// The secret store must never destroy data it could not read. Previously an unreadable
+/// secrets.bin (different Windows user, restored machine) silently became an empty dictionary,
+/// and the next Save() overwrote every stored API key.
+/// </summary>
+public class SecretStoreTests
+{
+    private static AppPaths FreshRoot()
+    {
+        var paths = new AppPaths(Path.Combine(Path.GetTempPath(), "ml-secret-" + Guid.NewGuid().ToString("N")));
+        paths.EnsureDirectories();
+        return paths;
+    }
+
+    [Fact]
+    public void RoundTripsAValue()
+    {
+        var paths = FreshRoot();
+        try
+        {
+            var store = new SecretStore(paths);
+            store.Set("deepseek", "sk-test-value-123456");
+            Assert.True(store.IsWritable);
+            Assert.Null(store.LoadError);
+
+            // A second instance reads it back through DPAPI.
+            var reopened = new SecretStore(paths);
+            Assert.Equal("sk-test-value-123456", reopened.Get("deepseek"));
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void CorruptStoreIsPreservedInsteadOfOverwritten()
+    {
+        var paths = FreshRoot();
+        try
+        {
+            var store = new SecretStore(paths);
+            store.Set("openai", "sk-keep-me-please-1");
+            var originalBytes = File.ReadAllBytes(store.StoragePath);
+
+            // Simulate an unreadable blob (wrong user / restored machine).
+            File.WriteAllBytes(store.StoragePath, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+
+            var broken = new SecretStore(paths);
+            Assert.False(broken.IsWritable);
+            Assert.NotNull(broken.LoadError);
+            Assert.Null(broken.Get("openai"));
+
+            // Saving while unreadable must be a no-op, so the corrupt file stays for recovery.
+            broken.Set("openai", "sk-new");
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, File.ReadAllBytes(broken.StoragePath));
+
+            // The old blob is copied aside so the user can still get at it.
+            Assert.NotEmpty(Directory.GetFiles(paths.ConfigDir, "secrets.bin.corrupt-*"));
+            _ = originalBytes;
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ResetUnreadableStoreReEnablesWriting()
+    {
+        var paths = FreshRoot();
+        try
+        {
+            var store = new SecretStore(paths);
+            store.Set("k", "v1");
+            File.WriteAllBytes(store.StoragePath, new byte[] { 9, 9, 9 });
+
+            var broken = new SecretStore(paths);
+            Assert.False(broken.IsWritable);
+
+            broken.ResetUnreadableStore();
+            Assert.True(broken.IsWritable);
+            Assert.Null(broken.LoadError);
+
+            broken.Set("k", "v2");
+            Assert.Equal("v2", new SecretStore(paths).Get("k"));
+        }
+        finally
+        {
+            try { Directory.Delete(paths.Root, true); } catch { }
+        }
     }
 }

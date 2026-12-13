@@ -73,7 +73,26 @@ public sealed partial class AgentViewModel : ObservableObject
     [ObservableProperty] private bool _codingMode;
     private HardwareReport? _hardware;
 
-    partial void OnCodingModeChanged(bool value) => RefreshModelChoices();
+    /// <summary>
+    /// Writable inverse of <see cref="CodingMode"/>, so the "聊天 / 翻译" radio button can
+    /// actually be selected. Binding to "!CodingMode" gave a one-way expression with no setter,
+    /// which left both radios in an inconsistent state after switching back.
+    /// </summary>
+    public bool ChatMode
+    {
+        get => !CodingMode;
+        set
+        {
+            if (!value) return;
+            CodingMode = false;
+        }
+    }
+
+    partial void OnCodingModeChanged(bool value)
+    {
+        RefreshModelChoices();
+        OnPropertyChanged(nameof(ChatMode));
+    }
 
     /// <summary>True when the "本地 AI（本机一键部署）" provider is selected.</summary>
     public bool IsLocalProvider => SelectedProvider?.Id == "local";
@@ -108,6 +127,9 @@ public sealed partial class AgentViewModel : ObservableObject
     partial void OnSelectedProviderChanged(ProviderOption? value)
     {
         if (value is null) return;
+        // Drop the cached session: it was created for the previous provider and would keep
+        // sending that provider's endpoint and key.
+        _session = null;
         var def = value.Definition;
         BaseUrl = def.BaseUrl ?? "";
         Model = def.DefaultModel ?? "";
@@ -206,7 +228,9 @@ public sealed partial class AgentViewModel : ObservableObject
                 s2.LocalBatchSize = 512;
                 s2.DefaultProviderId = "local";
             }
-            AppServices.LocalAi.Unload();
+            // Async unload: the synchronous version blocks on the load gate, which froze the
+            // whole window whenever a previous model was still loading.
+            await AppServices.LocalAi.UnloadAsync().ConfigureAwait(true);
 
             LocalDeployStatus = "正在加载模型（优先使用显卡，首次加载需要几十秒）…";
             LocalProgress = 0.99;
@@ -261,6 +285,14 @@ public sealed partial class AgentViewModel : ObservableObject
         });
         if (!string.IsNullOrWhiteSpace(ApiKey))
             AppServices.Secrets.Set(AppServices.Providers.SecretKey(SelectedProvider.Id), ApiKey);
+        else
+            // Clearing the field used to be a no-op, so the old key stayed in the DPAPI store
+            // and kept being sent. An empty box now really removes it.
+            AppServices.Secrets.Remove(AppServices.Providers.SecretKey(SelectedProvider.Id));
+
+        // The session caches the provider/model/key it was built with; without this a message
+        // sent after switching provider still went to the previous one.
+        _session = null;
         StatusText = "已保存提供商配置";
     }
 
@@ -305,15 +337,19 @@ public sealed partial class AgentViewModel : ObservableObject
             }
             _session ??= CreateSession();
             var sb = new System.Text.StringBuilder();
+            // Reassigning the whole TextBlock text on every token is O(n²) and made long answers
+            // stutter. Batch the deltas and flush a few times per second instead.
+            var throttle = new StreamThrottle(assistant, sb);
             await foreach (var ev in _session.SendAsync(text, _cts.Token))
             {
                 switch (ev)
                 {
                     case AgentTextDelta delta:
                         sb.Append(delta.Text);
-                        assistant.Text = sb.ToString();
+                        throttle.Append();
                         break;
                     case AgentToolCall call:
+                        throttle.FlushNow();
                         Messages.Add(new AgentMessage
                         {
                             Role = "tool",
@@ -322,6 +358,7 @@ public sealed partial class AgentViewModel : ObservableObject
                         });
                         break;
                     case AgentToolResult result:
+                        throttle.FlushNow();
                         Messages.Add(new AgentMessage
                         {
                             Role = "tool",
@@ -330,15 +367,17 @@ public sealed partial class AgentViewModel : ObservableObject
                         });
                         break;
                     case AgentError error:
+                        throttle.FlushNow();
                         ErrorText = error.Message;
                         assistant.Text = sb.ToString() + (sb.Length > 0 ? "\n\n" : "") + "⚠ " + error.Message;
                         break;
                     case AgentCompleted:
+                        throttle.FlushNow();
                         StatusText = "完成";
                         break;
                 }
-                if (sb.Length > 0) StatusText = $"正在生成… {sb.Length} 字符";
             }
+            throttle.FlushNow();
         }
         catch (OperationCanceledException)
         {
@@ -432,13 +471,11 @@ public sealed partial class AgentViewModel : ObservableObject
 
         var kernel = Kernel.CreateBuilder().Build();
         kernel.Plugins.Add(LauncherTools.CreatePlugin(AppServices.Tools));
-        // Give the translate/recommend tools a one-shot chat channel on the same provider.
-        AppServices.Tools.QuickChat = async (prompt, ct) =>
-        {
-            var reply = await chat.GetChatMessageContentsAsync(
-                new ChatHistory { new ChatMessageContent(AuthorRole.User, prompt) }, null, kernel, ct).ConfigureAwait(false);
-            return string.Join("\n", reply.Select(r => r.Content ?? ""));
-        };
+        // Route the translate/recommend tools through the shared, immediately-built channel.
+        // The old version overwrote this static field with a closure over *this* session's chat
+        // object on every session creation, so those tools kept using a stale provider (and
+        // pinned its client and key in memory) after the user switched providers.
+        AppServices.Tools.QuickChat = (prompt, ct) => AppServices.QuickChatAsync(prompt, ct);
         var approval = new UiToolApproval { Handler = request => Dialogs.ConfirmToolAsync(request) };
         return new AgentSession(chat, kernel, approval, new AgentSessionOptions())
         {

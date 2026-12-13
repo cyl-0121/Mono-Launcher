@@ -192,7 +192,9 @@ public partial class MainWindow : Window
         {
             ["home"] = "NavHome",
             ["versions"] = "NavVersions",
-            ["instances"] = "NavInstances",
+            // The standalone "版本" tab was merged into the home page, so an instances visit
+            // keeps the 启动 tab highlighted instead of pointing at a removed button.
+            ["instances"] = "NavHome",
             ["mods"] = "NavMods",
             ["network"] = "NavNetwork",
             ["downloads"] = "NavDownloads",
@@ -205,6 +207,8 @@ public partial class MainWindow : Window
         {
             if (this.FindControl<Button>(name) is not { } button) continue;
             var active = page == _vm.CurrentPage;
+            // "instances" maps onto NavHome, so only treat it as active when we are really there.
+            if (name == "NavHome") active = _vm.CurrentPage is "home" or "instances";
             if (active) activeButton = button;
             if (active && !button.Classes.Contains("active")) button.Classes.Add("active");
             if (!active) button.Classes.Remove("active");
@@ -212,7 +216,11 @@ public partial class MainWindow : Window
         UpdateNavIndicator(activeButton);
     }
 
-    /// <summary>Slides the white pill under the active tab.</summary>
+    /// <summary>
+    /// Slides the pill under the active tab. The indicator is drawn *behind* the nav stack, so
+    /// the measure must come from the button's own bounds; using the StackPanel's X (as before)
+    /// made the pill sit too far left and cover the label of the next button.
+    /// </summary>
     private void UpdateNavIndicator(Button? target)
     {
         var indicator = this.FindControl<Border>("NavIndicator");
@@ -222,9 +230,14 @@ public partial class MainWindow : Window
             indicator.Opacity = 0;
             return;
         }
+
+        // Translate to the coordinate space the indicator lives in (both are in NavStack's host).
+        var transform = target.TransformToVisual(indicator.Parent as Visual);
+        var offset = transform?.Transform(new Point(0, 0)) ?? new Point(target.Bounds.X, 0);
+
         indicator.Opacity = 1;
         indicator.Width = target.Bounds.Width;
-        indicator.Margin = new Thickness(target.Bounds.X, 0, 0, 0);
+        indicator.Margin = new Thickness(offset.X, 0, 0, 0);
     }
 
     /// <summary>Fades + lifts the page content when the active page changes.</summary>

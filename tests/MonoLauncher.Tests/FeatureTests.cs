@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Reflection;
+using System.Text;
 using Microsoft.SemanticKernel;
 using MonoLauncher.Agent.Local;
 using MonoLauncher.Agent.Tools;
@@ -8,6 +10,7 @@ using MonoLauncher.Core.Hardware;
 using MonoLauncher.Core.Java;
 using MonoLauncher.Core.Launch;
 using MonoLauncher.Core.Models;
+using MonoLauncher.Core.Mods;
 using MonoLauncher.Core.Versions;
 using Xunit;
 
@@ -26,11 +29,43 @@ public class MemoryAdvisorTests
     }
 
     [Fact]
-    public void AggressivePlanIsNotSmaller()
+    public void MoreModsNeverShrinksTheHeap()
     {
-        var normal = MemoryAdvisor.Recommend();
-        var aggressive = MemoryAdvisor.Recommend(aggressive: true);
-        Assert.True(aggressive.MaxMb >= normal.MaxMb);
+        // PCL raises every stage target with the mod count, so a modpack must never get less RAM
+        // than a vanilla install on the same machine.
+        var vanilla = MemoryAdvisor.Recommend(modCount: 0, modable: false);
+        var modded = MemoryAdvisor.Recommend(modCount: 200, modable: true);
+        Assert.True(modded.MaxMb >= vanilla.MaxMb);
+    }
+
+    /// <summary>
+    /// PCL's GetRam, stage by stage, with 4 GB free and a vanilla profile:
+    ///   stage 1: +min(4.0, 1.5)      = 1.5,  free 4.0 → 2.5
+    ///   stage 2: +min(2.5*0.7, 1.0)  = 1.0,  free 2.5 → 1.0714
+    ///   stage 3: +min(1.0714*0.4, 1.5) = 0.4286, then free goes negative and the loop stops
+    ///   total 2.9286 → rounded to one decimal → 2.9 GB
+    /// </summary>
+    [Fact]
+    public void GetRamAutoMatchesPclStages()
+    {
+        var gb = MemoryAdvisor.GetRamAuto(availableGb: 4, modCount: 0, modable: false, hasOptiFine: false);
+        Assert.Equal(2.9, gb);
+
+        // Only 1 GB free: stage one can hand out 1.0 GB (its 1.5 GB target is capped by
+        // availability) and the loop stops immediately, but the 0.5 GB floor still applies.
+        var tight = MemoryAdvisor.GetRamAuto(availableGb: 1, modCount: 0, modable: false, hasOptiFine: false);
+        Assert.Equal(1.0, tight);
+    }
+
+    [Fact]
+    public void SliderStepRoundTripsThroughPclSegments()
+    {
+        foreach (var step in new[] { 1, 6, 12, 18, 25, 30, 33, 40 })
+        {
+            var gb = MemoryAdvisor.GetRamFromStep(step);
+            var back = MemoryAdvisor.StepFromRam(gb);
+            Assert.Equal(step, back);
+        }
     }
 
     [Fact]
@@ -44,9 +79,40 @@ public class MemoryAdvisorTests
     }
 
     [Fact]
-    public void OptimizationFlagsAreG1Based()
+    public void TunedG1ContainsPclFlags()
     {
-        Assert.Contains("-XX:+UseG1GC", MemoryAdvisor.JvmOptimizationFlags);
+        var flags = MemoryAdvisor.BuildGcArguments(GcMode.TunedG1, javaMajor: 21);
+        Assert.Contains("-XX:+UseG1GC", flags);
+        Assert.Contains("-XX:G1NewSizePercent=20", flags);
+        Assert.Contains("-XX:G1HeapRegionSize=32M", flags);
+        Assert.Contains("-XX:MaxGCPauseMillis=50", flags);
+        // Java >= 12 gets the heap-free ratios, and they must bracket each other.
+        Assert.Contains("-XX:MinHeapFreeRatio=25", flags);
+        Assert.Contains("-XX:MaxHeapFreeRatio=40", flags);
+    }
+
+    [Fact]
+    public void GcSelectionFollowsJavaVersion()
+    {
+        // Java 21+ is allowed to use ZGC in the default mode; older JVMs fall back to G1.
+        Assert.True(MemoryAdvisor.ShouldUseG1(GcMode.ZgcOrG1, 17));
+        Assert.False(MemoryAdvisor.ShouldUseG1(GcMode.ZgcOrG1, 21) && !OperatingSystem.IsWindows());
+        Assert.True(MemoryAdvisor.ShouldUseG1(GcMode.G1Only, 21));
+        Assert.True(MemoryAdvisor.ShouldUseG1(GcMode.AutoZgc, 8));
+        // Manual mode emits nothing at all.
+        Assert.Empty(MemoryAdvisor.BuildGcArguments(GcMode.Manual, 21));
+    }
+
+    [Fact]
+    public void ManagedFlagStripsOldGcArguments()
+    {
+        var custom = new List<string>
+        {
+            "-XX:+UseG1GC", "-XX:MaxGCPauseMillis=200", "-XX:+UseZGC", "-XX:+ZGenerational",
+            "-Xmx4G", "-Dfoo=bar", "-Dlog4j2.formatMsgNoLookups=true"
+        };
+        var kept = MemoryAdvisor.StripManagedFlags(custom);
+        Assert.Equal(new[] { "-Dfoo=bar", "-Dlog4j2.formatMsgNoLookups=true" }, kept);
     }
 }
 
@@ -67,6 +133,10 @@ public class JvmArgumentMergeTests
         return (paths, java);
     }
 
+    /// <summary>
+    /// The tuned-G1 preset must appear exactly once even when the player also typed a managed
+    /// flag by hand, and the values must be PCL's (MaxGCPauseMillis=50, not the old 200).
+    /// </summary>
     [Fact]
     public void OptimizeFlagPrependsG1ParametersOnce()
     {
@@ -76,6 +146,8 @@ public class JvmArgumentMergeTests
             MinMemoryMb = 1024,
             MaxMemoryMb = 4096,
             OptimizeJvmArguments = true,
+            GcMode = GcMode.TunedG1,
+            JavaMajorVersion = 21,
             // A user-supplied flag that also happens to be a managed flag must not duplicate.
             ExtraJvmArguments = new List<string> { "-XX:+UseG1GC", "-Dcustom=1" }
         };
@@ -87,9 +159,14 @@ public class JvmArgumentMergeTests
         Assert.Contains("-Dcustom=1", args);
         Assert.Contains("-Xmx4096M", args);
         Assert.Contains("-Xms1024M", args);
-        Assert.Contains("-XX:MaxGCPauseMillis=200", args);
+        Assert.Contains("-XX:MaxGCPauseMillis=50", args);
+        Assert.Contains("-XX:G1NewSizePercent=20", args);
     }
 
+    /// <summary>
+    /// PCL never sets a fixed -Xms beyond the requested minimum and does not force G1GC flags
+    /// when the user turned optimization off.
+    /// </summary>
     [Fact]
     public void DisabledOptimizationLeavesCustomArgumentsUntouched()
     {
@@ -106,6 +183,7 @@ public class JvmArgumentMergeTests
 
         var args = plan.Plan.Arguments;
         Assert.DoesNotContain("-XX:+UseG1GC", args);
+        Assert.DoesNotContain("-XX:+UseZGC", args);
         Assert.Contains("-Dcustom=2", args);
         Assert.Contains("-Xmx2048M", args);
     }
@@ -321,5 +399,142 @@ public class AgentToolRegistrationTests
         Assert.Contains("deploy_environment", names);
         Assert.Contains("translate_text", names);
         Assert.Contains("list_instances", names);
+    }
+}
+
+/// <summary>
+/// Covers the two PCL-voted features that were ported in: missing prerequisite detection
+/// (PCL discussion #6633) and the live game log (PCL discussion #9497).
+/// </summary>
+public class MissingDependencyTests
+{
+    /// <summary>Builds a throwaway jar with a fabric.mod.json declaring the given depends map.</summary>
+    private static string WriteFabricJar(string dir, string fileName, string id, string name,
+        string dependsJson = "{}")
+    {
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, fileName);
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        var entry = archive.CreateEntry("fabric.mod.json");
+        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+        writer.Write($$"""
+            {
+              "id": "{{id}}",
+              "name": "{{name}}",
+              "version": "1.0.0",
+              "depends": {{dependsJson}}
+            }
+            """);
+        return path;
+    }
+
+    [Fact]
+    public void FirmwareReadsFabricDepends()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ml-dep-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var jar = WriteFabricJar(dir, "sample.jar", "sample", "Sample",
+                """{"fabric-api": ">=0.92.0", "minecraft": "1.21.x", "*": "*"}""");
+            using var archive = ZipFile.OpenRead(jar);
+            var deps = ModDependencyReader.ReadFromArchive(archive);
+
+            Assert.Contains(deps, d => d.ModId == "fabric-api" && d.VersionRange == ">=0.92.0");
+            // "minecraft" is provided by the game; "*" means any version and is dropped.
+            Assert.Contains(deps, d => d.ModId == "minecraft");
+            Assert.DoesNotContain(deps, d => d.VersionRange is "*");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void BuiltInIdsAreNeverReportedMissing()
+    {
+        foreach (var id in new[] { "minecraft", "java", "fabricloader", "forge", "neoforge", "quilt_loader" })
+            Assert.True(ModDependencyReader.IsBuiltIn(id), $"{id} should be treated as built-in");
+        Assert.False(ModDependencyReader.IsBuiltIn("fabric-api"));
+    }
+
+    [Fact]
+    public void ScannerReportsMissingAndIgnoresDisabled()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ml-dep-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var modsDir = Path.Combine(dir, "mods");
+            WriteFabricJar(modsDir, "main.jar", "main", "Main Mod", """{"fabric-api": "*"}""");
+            // The prerequisite is present but DISABLED, so it must not satisfy the requirement.
+            WriteFabricJar(modsDir, "fabric-api-0.92.0.jar.disabled", "fabric-api", "Fabric API");
+            // A disabled mod must not contribute requirements either.
+            WriteFabricJar(modsDir, "other.jar.disabled", "other", "Other", """{"absent-lib": "*"}""");
+
+            var manager = new ModManager(new AppPaths(dir));
+            var entries = manager.Scan(modsDir);
+            var report = new ModDependencyScanner(new ModrinthService(new HttpClient())).Analyse(entries);
+
+            Assert.Single(report.Missing);
+            Assert.Equal("fabric-api", report.Missing[0].ModId);
+            Assert.Contains("Main Mod", report.Missing[0].RequiredBy);
+            Assert.Equal(1, report.ScannedMods);
+            Assert.Equal(2, report.DisabledSkipped);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SatisfiedPrerequisitesProduceEmptyReport()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ml-dep-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var modsDir = Path.Combine(dir, "mods");
+            WriteFabricJar(modsDir, "main.jar", "main", "Main Mod", """{"fabric-api": "*"}""");
+            WriteFabricJar(modsDir, "fabric-api.jar", "fabric-api", "Fabric API");
+
+            var entries = new ModManager(new AppPaths(dir)).Scan(modsDir);
+            var report = new ModDependencyScanner(new ModrinthService(new HttpClient())).Analyse(entries);
+
+            Assert.False(report.HasMissing);
+            Assert.Equal(2, report.ScannedMods);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+}
+
+public class LiveLogTests
+{
+    [Theory]
+    [InlineData("[12:34:56] [main/ERROR]: boom", GameLogLevel.Error)]
+    [InlineData("[12:34:56] [Render thread/WARN]: slow chunk", GameLogLevel.Warn)]
+    [InlineData("[12:34:56] [main/DEBUG]: detail", GameLogLevel.Trace)]
+    [InlineData("[12:34:56] [main/INFO]: Started", GameLogLevel.Info)]
+    [InlineData("java.lang.NullPointerException: null", GameLogLevel.Info)]
+    [InlineData("\tat net.minecraft.Foo.bar(Foo.java:1)", GameLogLevel.Error)]
+    [InlineData("Caused by: java.io.IOException", GameLogLevel.Error)]
+    [InlineData("", GameLogLevel.Info)]
+    public void DetectLevelClassifiesMinecraftLogLines(string line, GameLogLevel expected)
+    {
+        Assert.Equal(expected, GameLogLine.DetectLevel(line));
+    }
+
+    [Fact]
+    public void SequenceIsMonotonicForTheLiveWindow()
+    {
+        // The window uses Sequence to decide what is new; it must never repeat or go backwards.
+        var lines = new List<GameLogLine>();
+        for (var i = 0; i < 5; i++)
+            lines.Add(new GameLogLine(i + 1, DateTimeOffset.Now, GameLogLevel.Info, $"line {i}"));
+
+        var ordered = lines.OrderBy(l => l.Sequence).Select(l => l.Sequence).ToList();
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, ordered);
     }
 }

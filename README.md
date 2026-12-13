@@ -69,13 +69,26 @@
 - Mod 识别 Fabric / Quilt / NeoForge / Forge 元数据，支持启停、删除（移到回收站）
 - 从 Modrinth 搜索并安装 Mod
 - **安装 Mod 自动补齐前置**：按 Modrinth 的 `required` 依赖递归下载前置模组，去重、校验 SHA-1
+- **缺失前置检测**（PCL 投票 [#6633](https://github.com/Meloong-Git/PCL/discussions/6633)）：读取每个 Mod 的
+  `fabric.mod.json` / `quilt.mod.json` / `mods.toml` 依赖声明，与目录里实际提供的 Mod id 比对，
+  列出缺失的前置、被谁需要，并可一键从 Modrinth 安装。禁用状态的 Mod 既不贡献需求也不满足需求
 - **一键部署环境**：自动下载缺失的 Java 运行时（Temurin）、装版本与 Loader、建实例、应用内存优化，可顺带装 Fabric API
+
+### 实时日志
+
+- **Minecraft 实时日志窗口**（PCL 投票 [#9497](https://github.com/Meloong-Git/PCL/discussions/9497)）：
+  游戏启动后可另开一个窗口看实时输出，按级别（错误 / 警告 / 调试）着色与过滤、关键字搜索、
+  自动滚动、暂停刷新、导出可见行、直接结束进程
+- 会话跨页面共享：从任何入口启动的游戏都能被这个窗口接管；关闭窗口不影响游戏运行
 
 ### 内存优化
 
-- PCL 风格的内存建议：读取本机真实物理内存，按总量给出 `-Xms/-Xmx`，并始终为系统留出余量
-- 一键开启 Aikar/G1 调优参数（`-XX:+UseG1GC`、`G1NewSizePercent`、`StringDeduplication` 等）
-- 可作用到单个实例，也可作为全局默认；重复应用不会产生重复参数
+- **PCL 原版分配算法**：按**可用物理内存**与 Mod 数量做四阶段预分配
+  （`0.5+n/150` 兜底、`1.5+n/90`、`2.7+n/50`、`4.5+n/25` 四档目标，依次取 100% / 70% / 40% / 15%），
+  与 PCL 的 `GetRam` 逐行对齐
+- **按 Java 版本选 GC**：Java 21+ 分代 ZGC、15–20 普通 ZGC、更低版本 G1GC，
+  ZGC 还需 Windows 10 1809+。五档策略与 PCL 的 `LaunchAdvanceGC` 一致，含「优化的 G1GC」预设
+- 应用前自动剥掉旧的 GC 参数，重复应用不会叠加冲突参数；设置页实时显示将要注入的 JVM 参数
 - AI 工具 `optimize_memory` / `set_memory` 可让助手代劳
 
 ### 联机
@@ -213,7 +226,8 @@ website/
 - 微软设备码申请（拿到 `user_code` 与 `verification_uri`）
 - **应用内自动更新全流程**：下载单文件包 → 解压 → 备份 → 替换 → 新程序正常启动
 - **本地 GGUF 推理**：1.0.5 起在真实的单文件发布包（`IncludeAllContentForSelfExtract`，自解压到 `%TEMP%`）实测加载 qwen2.5-1.5b 成功，CPU 与 Vulkan 双后端均可
-- 46 项单元测试（含启动参数合并、工具注册、宽松时间戳解析、Loader 仓库地址）
+- 66 项单元测试（含 PCL 内存分配四阶段、GC 参数选择、前置依赖解析、日志级别识别、
+  SecretStore 损坏保护、启动参数合并、工具注册、宽松时间戳解析、Loader 仓库地址）
 
 **未验证（缺少对应条件，按公开协议实现）：**
 

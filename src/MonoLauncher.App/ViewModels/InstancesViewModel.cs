@@ -50,6 +50,7 @@ public sealed partial class InstancesViewModel : ObservableObject
         foreach (var dir in InstalledVersionsOnDisk())
             InstalledVersions.Add(dir);
         NewVersion ??= InstalledVersions.FirstOrDefault();
+        RefreshRunningState();
     }
 
     private static IEnumerable<string> InstalledVersionsOnDisk()
@@ -241,7 +242,11 @@ public sealed partial class InstancesViewModel : ObservableObject
                 ExtraJvmArguments = rec.Launch.ExtraJvmArguments,
                 ExtraGameArguments = rec.Launch.ExtraGameArguments,
                 // Instance-level toggle wins; otherwise honour the global default.
-                OptimizeJvmArguments = rec.Launch.OptimizeJvmArguments || AppServices.Settings.Current.OptimizeJvmArguments
+                OptimizeJvmArguments = rec.Launch.OptimizeJvmArguments || AppServices.Settings.Current.OptimizeJvmArguments,
+                // PCL only applies the right flag set when it knows the actual JVM version,
+                // otherwise Java 8 would be handed ZGC flags and refuse to start.
+                GcMode = (GcMode)Math.Clamp(AppServices.Settings.Current.GcMode, 0, 4),
+                JavaMajorVersion = java.MajorVersion
             };
 
             var plan = AppServices.Launch.CreatePlan(resolved, account, java, gameDir, settings);
@@ -250,12 +255,16 @@ public sealed partial class InstancesViewModel : ObservableObject
 
             GameState = "启动游戏…";
             _session = new GameLauncher(AppServices.Paths).Launch(plan.Plan);
+            _session.InstanceName = rec.Name;
+            _session.VersionId = versionId;
             _session.OutputReceived += line =>
             {
                 GameLog = (_session?.RecentOutput ?? "").Length > 12000
                     ? _session!.RecentOutput[^12000..]
                     : _session?.RecentOutput ?? "";
             };
+            // Register so the standalone live-log window (and the AI tools) can see this session.
+            GameSessionRegistry.Register(_session);
             IsRunning = true;
             GameState = $"运行中 (pid {_session.ProcessId})";
             AppServices.Instances.MarkPlayed(rec.Id);
@@ -267,6 +276,8 @@ public sealed partial class InstancesViewModel : ObservableObject
                 int code;
                 try { code = await _session.WaitForExitAsync(); }
                 catch { code = -1; }
+                var session = _session;
+                if (session is not null) GameSessionRegistry.Unregister(session);
                 var crash = GameLauncher.FindCrashReport(gameDir, startedAt);
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -276,10 +287,12 @@ public sealed partial class InstancesViewModel : ObservableObject
                     {
                         var summary = GameLauncher.SummariseCrash(crash);
                         ErrorText = "检测到崩溃报告：" + crash + "\n" + summary;
-                        GameLog = summary;
                         AppServices.Log.Error("launch", "游戏崩溃：" + crash);
                     }
                 });
+                // Dispose only after the log window had a chance to read the tail; releasing the
+                // process handle here also frees the redirected stdout pipes.
+                try { session?.Dispose(); } catch { }
             });
         }
         catch (MissingFileException ex)
@@ -305,6 +318,34 @@ public sealed partial class InstancesViewModel : ObservableObject
     {
         _session?.Kill();
         GameState = "已结束进程";
+    }
+
+    /// <summary>
+    /// Opens the standalone live-log console ("显示 MC 的实时日志"). Works whether the game was
+    /// started from this page or is still running from another one, because sessions live in
+    /// <see cref="GameSessionRegistry"/>.
+    /// </summary>
+    [RelayCommand]
+    private void OpenLiveLog()
+    {
+        var session = _session is not null && !_session.HasExited
+            ? _session
+            : GameSessionRegistry.Latest;
+        Dialogs.ShowLiveLog(session);
+    }
+
+    /// <summary>True when at least one game is running, so the live-log button can be enabled.</summary>
+    public bool HasRunningGame => _hasRunningGame;
+
+    private bool _hasRunningGame;
+
+    /// <summary>Recomputes <see cref="HasRunningGame"/> and notifies the binding.</summary>
+    public void RefreshRunningState()
+    {
+        var value = GameSessionRegistry.Count > 0;
+        if (value == _hasRunningGame) return;
+        _hasRunningGame = value;
+        OnPropertyChanged(nameof(HasRunningGame));
     }
 
     [RelayCommand]

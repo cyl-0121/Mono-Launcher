@@ -8,6 +8,10 @@ namespace MonoLauncher.App.Controls;
 /// <summary>Flat white card with a light border, matching the PCL-style light theme.</summary>
 public class GlassCard : Decorator
 {
+    // Track live instances so a tier change can repaint them; AutoDegrade can fire at any time.
+    private static readonly List<WeakReference<GlassCard>> Live = new();
+    private static bool _tierHooked;
+
     public static readonly StyledProperty<double> CornerRadiusProperty =
         AvaloniaProperty.Register<GlassCard, double>(nameof(CornerRadius), 8);
 
@@ -23,7 +27,7 @@ public class GlassCard : Decorator
     public static readonly StyledProperty<bool> ElevatedProperty =
         AvaloniaProperty.Register<GlassCard, bool>(nameof(Elevated), true);
 
-    public static readonly StyledProperty<Thickness> PaddingProperty =
+    public new static readonly StyledProperty<Thickness> PaddingProperty =
         AvaloniaProperty.Register<GlassCard, Thickness>(nameof(Padding), default);
 
     public double CornerRadius { get => GetValue(CornerRadiusProperty); set => SetValue(CornerRadiusProperty, value); }
@@ -31,11 +35,53 @@ public class GlassCard : Decorator
     public Color TintColor { get => GetValue(TintColorProperty); set => SetValue(TintColorProperty, value); }
     public Color BorderColor { get => GetValue(BorderColorProperty); set => SetValue(BorderColorProperty, value); }
     public bool Elevated { get => GetValue(ElevatedProperty); set => SetValue(ElevatedProperty, value); }
-    public Thickness Padding { get => GetValue(PaddingProperty); set => SetValue(PaddingProperty, value); }
+    public new Thickness Padding { get => GetValue(PaddingProperty); set => SetValue(PaddingProperty, value); }
+
+    static GlassCard()
+    {
+        // Declaring the properties as affecting render/layout means the card repaints (and
+        // re-measures) the moment Padding/CornerRadius/etc change at runtime.
+        AffectsRender<GlassCard>(CornerRadiusProperty, TintOpacityProperty, TintColorProperty,
+            BorderColorProperty, ElevatedProperty);
+        AffectsMeasure<GlassCard>(PaddingProperty);
+        AffectsArrange<GlassCard>(PaddingProperty);
+    }
 
     public GlassCard()
     {
         ClipToBounds = false;
+        Track(this);
+    }
+
+    /// <summary>
+    /// AutoDegrade switches the visual tier while the window is open. Without this hook the
+    /// cards kept their old look until something else forced a repaint.
+    /// </summary>
+    private static void Track(GlassCard card)
+    {
+        lock (Live)
+        {
+            Live.RemoveAll(static w => !w.TryGetTarget(out GlassCard? _));
+            Live.Add(new WeakReference<GlassCard>(card));
+            if (_tierHooked) return;
+            _tierHooked = true;
+            PerformanceState.TierChanged += _ =>
+            {
+                var snapshot = new List<GlassCard>();
+                lock (Live)
+                {
+                    Live.RemoveAll(static w => !w.TryGetTarget(out GlassCard? _));
+                    foreach (var weak in Live)
+                    {
+                        if (weak.TryGetTarget(out var existing)) snapshot.Add(existing);
+                    }
+                }
+                foreach (var item in snapshot)
+                {
+                    try { item.InvalidateVisual(); } catch { }
+                }
+            };
+        }
     }
 
     protected override Size MeasureOverride(Size availableSize)

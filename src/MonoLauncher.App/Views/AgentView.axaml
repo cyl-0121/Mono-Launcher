@@ -38,10 +38,12 @@
 
             <TextBlock Text="用途" Classes="muted" />
             <StackPanel Orientation="Horizontal" Spacing="16">
+              <!-- "!CodingMode" is a one-way expression with no setter, so unchecking it could
+                   never write back. ChatMode is a real property whose setter flips CodingMode. -->
               <RadioButton GroupName="use" Content="聊天 / 翻译" Foreground="#B0B0B0"
-                           IsChecked="{Binding !CodingMode}" />
+                           IsChecked="{Binding ChatMode, Mode=TwoWay}" />
               <RadioButton GroupName="use" Content="写代码" Foreground="#B0B0B0"
-                           IsChecked="{Binding CodingMode}" />
+                           IsChecked="{Binding CodingMode, Mode=TwoWay}" />
             </StackPanel>
 
             <TextBlock Text="选择模型" Classes="muted" />
@@ -133,7 +135,7 @@
 
         <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
           <TextBox Grid.Column="0" Classes="field" AcceptsReturn="True" MinHeight="64" MaxHeight="140"
-                   TextWrapping="Wrap" Watermark="问点什么，例如：这台机器装的是 Java 几？"
+                   TextWrapping="Wrap" PlaceholderText="问点什么，例如：这台机器装的是 Java 几？"
                    Text="{Binding InputText}" />
           <Button Grid.Column="1" Classes="primary" Content="发送" Width="84" Height="42"
                   VerticalAlignment="Bottom" Command="{Binding SendCommand}" />

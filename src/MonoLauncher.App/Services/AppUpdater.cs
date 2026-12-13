@@ -95,7 +95,22 @@ public static class AppUpdater
         try
         {
             if (Directory.Exists(pkgDir)) Directory.Delete(pkgDir, true);
-            ZipFile.ExtractToDirectory(zipPath, pkgDir, overwriteFiles: true);
+            Directory.CreateDirectory(pkgDir);
+            // Extract entry by entry instead of ExtractToDirectory: a tampered zip could
+            // otherwise write anywhere on disk through "..\..\" names.
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                var root = Path.GetFullPath(pkgDir);
+                foreach (var item in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(item.Name)) continue; // directory entry
+                    var dest = Path.GetFullPath(Path.Combine(root, item.FullName));
+                    if (!dest.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        return (false, "更新包含有非法路径，已放弃安装。请到官网手动下载。");
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    item.ExtractToFile(dest, overwrite: true);
+                }
+            }
 
             var entry = Directory
                 .EnumerateFiles(pkgDir, "MonoLauncher.exe", SearchOption.AllDirectories)
@@ -150,17 +165,19 @@ public static class AppUpdater
         sb.AppendLine("}");
         sb.AppendLine("Start-Sleep -Milliseconds 800");
         // Rename instead of copy: atomic, and it fails fast if the file is still locked.
+        // A leftover .bak from an earlier update made the old "if (Test-Path $bak)" check succeed
+        // even when this run's move failed, so the .bak is cleared first and success is judged
+        // by the source file disappearing.
+        sb.AppendLine("Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue");
         sb.AppendLine("$moved = $false");
         sb.AppendLine("for ($i = 0; $i -lt 60; $i++) {");
-        sb.AppendLine("  Move-Item -LiteralPath $exe -Destination $bak -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("  if (Test-Path -LiteralPath $bak) { $moved = $true; break }");
+        sb.AppendLine("  try { Move-Item -LiteralPath $exe -Destination $bak -Force -ErrorAction Stop; $moved = $true; break } catch { }");
         sb.AppendLine("  Start-Sleep -Milliseconds 300");
         sb.AppendLine("}");
         sb.AppendLine("$installed = $false");
         sb.AppendLine("if ($moved) {");
         sb.AppendLine("  for ($i = 0; $i -lt 60; $i++) {");
-        sb.AppendLine("    Move-Item -LiteralPath $new -Destination $exe -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("    if (Test-Path -LiteralPath $exe) { $installed = $true; break }");
+        sb.AppendLine("    try { Move-Item -LiteralPath $new -Destination $exe -Force -ErrorAction Stop; $installed = $true; break } catch { }");
         sb.AppendLine("    Start-Sleep -Milliseconds 300");
         sb.AppendLine("  }");
         sb.AppendLine("}");

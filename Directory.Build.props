@@ -5,7 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <NoWarn>$(NoWarn);CA1416;NU1903;NU1902;CS8618</NoWarn>
-    <Version>0.9.0</Version>
+    <!-- Single source of truth for the app version. The title bar, the update checker and the
+         -Dminecraft.launcher.version argument all read this value at build/run time; it used to
+         be duplicated as "v0.9" in XAML and "1.0.5" in code. -->
+    <Version>1.0.6</Version>
+    <FileVersion>1.0.6.0</FileVersion>
+    <AssemblyVersion>1.0.6.0</AssemblyVersion>
     <Company>MonoLauncher</Company>
     <Product>MonoLauncher Launcher</Product>
     <Copyright>MonoLauncher contributors. Original code licensed under MIT.</Copyright>

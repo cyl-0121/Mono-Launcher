@@ -250,20 +250,56 @@ public sealed class LauncherTools
             return Tail(session.RecentOutput, Math.Clamp(lines, 10, 400)) ?? "（暂无输出）";
 
         var rec = _instances.Get(instance_id);
+        var gameDir = rec is null ? null : _instances.GameDirectory(rec);
+
+        // Prefer the instance's own latest.log: the global logs folder mixes every instance, so
+        // picking "newest game-*.log" diagnosed whichever game ran last, not the one asked about.
+        var installedLatest = gameDir is null ? null : Path.Combine(gameDir, "logs", "latest.log");
         var logDir = _paths.LogsDir;
-        if (!Directory.Exists(logDir)) return "（没有日志）";
-        var latest = Directory.EnumerateFiles(logDir, "game-*.log")
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .FirstOrDefault();
+        var latest = File.Exists(installedLatest)
+            ? installedLatest
+            : Directory.Exists(logDir)
+                ? Directory.EnumerateFiles(logDir, "game-*.log")
+                    .Where(f => MatchInstanceLog(f, rec))
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .FirstOrDefault()
+                  // Last resort: the newest file of all, but only when the instance is unknown.
+                  ?? (rec is null
+                      ? Directory.EnumerateFiles(logDir, "game-*.log")
+                          .OrderByDescending(File.GetLastWriteTimeUtc)
+                          .FirstOrDefault()
+                      : null)
+                : null;
         if (latest is null) return "（没有游戏日志）";
 
-        var all = File.ReadLines(latest).ToList();
-        var tail = all.TakeLast(Math.Clamp(lines, 10, 400));
+        var tail = File.ReadLines(latest).TakeLast(Math.Clamp(lines, 10, 400));
         var crash = rec is null ? null : GameLauncher.FindCrashReport(_instances.GameDirectory(rec), DateTimeOffset.MinValue);
         var text = string.Join("\n", tail);
         if (crash is not null)
             text += "\n\n[崩溃报告] " + crash + "\n" + GameLauncher.SummariseCrash(crash, 20);
         return text;
+    }
+
+    /// <summary>
+    /// Launcher log files are named game-&lt;timestamp&gt;.log, so they cannot be attributed to an
+    /// instance by name; instead keep the ones written after the instance was last played.
+    /// </summary>
+    private static bool MatchInstanceLog(string file, InstanceRecord? record)
+    {
+        if (record is null) return true;
+        try
+        {
+            var stamp = File.GetLastWriteTimeUtc(file);
+            // The instance records when it last launched; a log for it must be at or after that.
+            var played = record.LastPlayedAt == default
+                ? DateTimeOffset.MinValue
+                : record.LastPlayedAt.UtcDateTime.AddMinutes(-1);
+            return stamp >= played;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     [KernelFunction("search_modrinth")]
@@ -344,18 +380,25 @@ public sealed class LauncherTools
     }
 
     [KernelFunction("optimize_memory")]
-    [Description("PCL 风格内存优化：按机器真实内存推荐堆大小并应用 G1 调优参数。可作用于一个实例或全局默认设置。返回推荐值与说明。")]
+    [Description("PCL 风格内存优化：按 PCL 的四阶段分配算法（基于可用物理内存与 Mod 数量）推荐堆大小，并按 Java 版本在 ZGC/G1GC 之间选择。可作用于一个实例或全局默认设置。返回推荐值与说明。")]
     public string OptimizeMemory(
         [Description("可选实例 id；留空则优化全局默认设置")] string? instance_id = null,
-        [Description("激进档（总内存 3/4，适合大型整合包）")] bool aggressive = false)
+        [Description("整合包档（等同上限拉满，PCL 的 T3*2 阶段），适合大型整合包")] bool aggressive = false,
+        [Description("可选 Java 主版本号，例如 21；留空按 21 处理")] int java_major = 21)
     {
         try
         {
-            var plan = MemoryAdvisor.Recommend(aggressive);
+            var gcMode = (GcMode)Math.Clamp(_settings.Current.GcMode, 0, 4);
             if (!string.IsNullOrWhiteSpace(instance_id))
             {
-                var rec = _instances.Get(instance_id) ?? throw new InvalidOperationException($"实例 {instance_id} 不存在");
+                var rec = _instances.Get(instance_id)
+                          ?? throw new InvalidOperationException($"实例 {instance_id} 不存在");
+                // PCL sizes the heap from the mod count of the instance actually being launched.
+                var modsDir = Path.Combine(_instances.GameDirectory(rec), "mods");
+                var plan = MemoryAdvisor.RecommendForInstance(
+                    modsDir, rec.Loader, hasOptiFine: false, javaMajor: java_major, gcMode: gcMode);
                 MemoryAdvisor.ApplyTo(rec.Launch, plan);
+                rec.Launch.GcMode = gcMode;
                 _instances.Save(rec);
                 return JsonSerializer.Serialize(new
                 {
@@ -363,16 +406,20 @@ public sealed class LauncherTools
                     target = "instance",
                     instance = rec.Name,
                     plan.MinMb, plan.MaxMb, plan.TotalMb, plan.FreeMb, plan.Note,
-                    flags = MemoryAdvisor.JvmOptimizationFlags
+                    mods = plan.ModCount,
+                    gc = gcMode.ToString(),
+                    flags = plan.GcArguments
                 });
             }
+            var globalPlan = MemoryAdvisor.Recommend(javaMajor: java_major, gcMode: gcMode);
             return JsonSerializer.Serialize(new
             {
                 ok = true,
                 target = "global",
-                hint = "已生成推荐值；用建议的 min_mb/max_mb 调用 set_memory 即可应用到全局默认设置",
-                plan.MinMb, plan.MaxMb, plan.TotalMb, plan.FreeMb, plan.Note,
-                flags = MemoryAdvisor.JvmOptimizationFlags
+                hint = "已按 PCL 算法生成推荐值；用建议的 min_mb/max_mb 调用 set_memory 即可应用到全局默认设置",
+                globalPlan.MinMb, globalPlan.MaxMb, globalPlan.TotalMb, globalPlan.FreeMb, globalPlan.Note,
+                gc = gcMode.ToString(),
+                flags = globalPlan.GcArguments
             });
         }
         catch (Exception ex)

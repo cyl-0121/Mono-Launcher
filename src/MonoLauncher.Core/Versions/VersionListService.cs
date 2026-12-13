@@ -50,11 +50,25 @@ public sealed class VersionListService
         var dest = _paths.VersionJson(summary.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
 
+        // The local copy used to be trusted forever, so a version whose metadata Mojang later
+        // revised (assetIndex, downloads, libraries) kept launching with the stale file. Reuse it
+        // only when it is still recent enough; otherwise refresh from the source URL.
         if (File.Exists(dest))
         {
-            var existing = JsonSerializer.Deserialize<VersionInfo>(await File.ReadAllTextAsync(dest, ct).ConfigureAwait(false), JsonDefaults.Options);
-            if (existing is not null && string.Equals(existing.Id, summary.Id, StringComparison.OrdinalIgnoreCase))
-                return existing;
+            try
+            {
+                var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(dest);
+                var existing = JsonSerializer.Deserialize<VersionInfo>(
+                    await File.ReadAllTextAsync(dest, ct).ConfigureAwait(false), JsonDefaults.Options);
+                if (existing is not null &&
+                    string.Equals(existing.Id, summary.Id, StringComparison.OrdinalIgnoreCase) &&
+                    age < LocalVersionJsonMaxAge)
+                    return existing;
+            }
+            catch
+            {
+                // Unreadable local copy: fall through and re-download it.
+            }
         }
 
         using var resp = await _http.GetAsync(summary.Url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -62,9 +76,15 @@ public sealed class VersionListService
         var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         var info = JsonSerializer.Deserialize<VersionInfo>(json, JsonDefaults.Options)
                    ?? throw new InvalidDataException($"version json for {summary.Id} is invalid");
-        await File.WriteAllTextAsync(dest, json, ct).ConfigureAwait(false);
+        // Write through a temp file so a crash mid-write cannot leave a truncated JSON behind.
+        var tmp = dest + ".tmp";
+        await File.WriteAllTextAsync(tmp, json, ct).ConfigureAwait(false);
+        File.Move(tmp, dest, overwrite: true);
         return info;
     }
+
+    /// <summary>How long a downloaded version JSON is considered fresh before it is re-fetched.</summary>
+    private static readonly TimeSpan LocalVersionJsonMaxAge = TimeSpan.FromDays(7);
 
     public async Task<VersionInfo?> TryReadLocalVersionAsync(string id, CancellationToken ct = default)
     {

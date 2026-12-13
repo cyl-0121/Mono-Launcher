@@ -12,8 +12,10 @@ public sealed class AppSettings
     // Memory
     public int MinMemoryMb { get; set; } = 512;
     public int MaxMemoryMb { get; set; } = 4096;
-    /// <summary>Global default: prepend the advisor's G1 tuning flags on every launch.</summary>
+    /// <summary>Apply PCL's GC argument policy on every launch.</summary>
     public bool OptimizeJvmArguments { get; set; }
+    /// <summary>PCL "LaunchAdvanceGC": 0 auto-ZGC, 1 ZGC/G1, 2 G1 only, 3 manual, 4 tuned G1.</summary>
+    public int GcMode { get; set; } = 1;
 
     // Download
     public int DownloadConcurrency { get; set; } = 8;

@@ -133,12 +133,23 @@ public sealed class TerracottaService : IDisposable
             await using var file = File.OpenRead(tgz);
             await using var gzip = new GZipStream(file, CompressionMode.Decompress);
             using var reader = new TarReader(gzip);
+            var root = Path.GetFullPath(InstallDir);
             while (await reader.GetNextEntryAsync(cancellationToken: ct).ConfigureAwait(false) is { } entry)
             {
                 if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
-                var name = Path.GetFileName(entry.Name);
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                var dest = Path.Combine(InstallDir, name);
+                if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+
+                // Keep the archive's directory layout instead of flattening every file into the
+                // install root: a release that ships runtime/*.dll would otherwise collide with
+                // same-named files and lose its subdirectories.
+                var relative = entry.Name.Replace('\\', '/').TrimStart('/');
+                var dest = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+                // Tar Slip guard for the same reason the zip paths are checked elsewhere.
+                if (!dest.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(dest, root, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 if (entry.DataStream is not null)
                 {
                     await using var output = File.Create(dest);
@@ -240,7 +251,16 @@ public sealed class TerracottaService : IDisposable
             await Task.Delay(250, ct).ConfigureAwait(false);
         }
 
+        // Timed out: kill the process we just spawned. Leaving it running held the port and
+        // made every later "create room" attempt fail for the rest of the session.
         progress?.Report("Terracotta 启动超时");
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        try { process.Dispose(); } catch { }
+        lock (_lock)
+        {
+            if (ReferenceEquals(_process, process)) _process = null;
+            _port = 0;
+        }
         return false;
     }
 

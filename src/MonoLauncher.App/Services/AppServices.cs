@@ -16,6 +16,7 @@ using MonoLauncher.Core.Loaders;
 using MonoLauncher.Core.Logging;
 using MonoLauncher.Core.Mods;
 using MonoLauncher.Core.Security;
+using MonoLauncher.Core.Server;
 using MonoLauncher.Core.Update;
 using MonoLauncher.Core.Versions;
 
@@ -48,6 +49,8 @@ public static class AppServices
     public static LocalLlamaService LocalAi { get; private set; } = null!;
     public static LocalAiDeployer LocalDeployer { get; private set; } = null!;
     public static DownloadCenter Downloads { get; } = new();
+    /// <summary>One-click dedicated server (downloads the vanilla server jar and starts the JVM).</summary>
+    public static ServerService Servers { get; private set; } = null!;
     public static bool Initialized { get; private set; }
 
     public static event Action<Exception>? UnhandledError;
@@ -89,10 +92,13 @@ public static class AppServices
         Deployer = new EnvironmentDeployer(
             Paths, Http, Versions, Java, JavaInstaller, Instances, Loaders, Modrinth, Mods);
         ModsInstaller = new ModInstaller(Http, Modrinth, Mods, Paths);
+        Servers = new ServerService(Paths, Versions, Http);
         Updates = new UpdateService(Http, Paths)
         {
             Repository = Settings.Current.UpdateRepository,
-            CurrentVersion = "1.0.5",
+            // Must match the version the window reports, otherwise the launcher offers an update
+            // to the very build it is running (or hides one it should show).
+            CurrentVersion = AppVersion.Number,
             DownloadSiteUrl = Settings.Current.DownloadSiteUrl
         };
         Tools = new LauncherTools(

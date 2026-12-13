@@ -5,7 +5,7 @@
              x:Class="MonoLauncher.App.Views.ModsView">
   <Grid ColumnDefinitions="*,360" ColumnSpacing="14">
     <controls:GlassCard Grid.Column="0" CornerRadius="18" TintOpacity="0.28" Padding="16">
-      <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
           <ComboBox Grid.Column="0" Classes="field" ItemsSource="{Binding Instances}"
                     SelectedItem="{Binding SelectedInstance}" PlaceholderText="选择实例">
@@ -23,7 +23,56 @@
         </Grid>
         <TextBlock Grid.Row="1" Text="{Binding StatusText}" Classes="muted" />
 
-        <ListBox Grid.Row="2" ItemsSource="{Binding Mods}" Background="Transparent" BorderThickness="0">
+        <!-- 缺失前置检测（PCL #6633）：面板本身常驻显示检测结果，即使当前没有实例可选。 -->
+        <Border Grid.Row="2" Background="#0D0D0D" BorderBrush="#2A2A2A" BorderThickness="1"
+                CornerRadius="10" Padding="12">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="{Binding DependencySummary}" FontSize="12" Foreground="#FFFFFF"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DependencyDetail}" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="ghost" Content="检测前置"
+                      VerticalAlignment="Center"
+                      Command="{Binding CheckDependenciesCommand}"
+                      IsEnabled="{Binding !IsCheckingDependencies}" />
+            </Grid>
+
+            <ItemsControl ItemsSource="{Binding MissingDependencies}"
+                          IsVisible="{Binding HasMissingDependencies}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,3">
+                    <StackPanel Grid.Column="0" Spacing="1">
+                      <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="{Binding Title}" FontSize="12" Foreground="#E0A030"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding RangeText}" FontSize="10" Foreground="#8A8A8A"
+                                   VerticalAlignment="Center" />
+                      </StackPanel>
+                      <TextBlock Text="{Binding RequiredByText}" Classes="muted"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding LookupNotice}" FontSize="10" Foreground="#7A7A7A"
+                                 TextWrapping="Wrap" IsVisible="{Binding HasNotice}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="primary" Content="安装" Padding="14,4"
+                            Height="28" VerticalAlignment="Center"
+                            IsVisible="{Binding CanInstall}"
+                            IsEnabled="{Binding !IsInstalling}"
+                            Command="{Binding $parent[UserControl].((vm:ModsViewModel)DataContext).InstallDependencyCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <TextBlock Text="前置完整 ✓" FontSize="12" Foreground="#7BC67B"
+                       IsVisible="{Binding AllDependenciesMet}" />
+          </StackPanel>
+        </Border>
+
+        <ListBox Grid.Row="4" ItemsSource="{Binding Mods}" Background="Transparent" BorderThickness="0">
           <ListBox.ItemTemplate>
             <DataTemplate>
               <Border CornerRadius="10" Padding="10" Background="#111111" Margin="0,2">
@@ -33,6 +82,10 @@
                       <TextBlock Text="{Binding Name}" Foreground="#FFFFFF" FontWeight="SemiBold" />
                       <Border Background="#111111" CornerRadius="5" Padding="5,1">
                         <TextBlock Text="{Binding Loader}" FontSize="10" Foreground="#8A8A8A" />
+                      </Border>
+                      <Border Background="#2A1F0A" CornerRadius="5" Padding="5,1"
+                              IsVisible="{Binding HasDependencies}">
+                        <TextBlock Text="{Binding DependencyText}" FontSize="10" Foreground="#E0A030" />
                       </Border>
                     </StackPanel>
                     <TextBlock Text="{Binding FileName}" Classes="muted" TextTrimming="CharacterEllipsis" />
@@ -52,7 +105,7 @@
           </ListBox.ItemTemplate>
         </ListBox>
 
-        <TextBlock Grid.Row="3" Text="{Binding ErrorText}" Foreground="#C62828" FontSize="12" TextWrapping="Wrap" />
+        <TextBlock Grid.Row="5" Text="{Binding ErrorText}" Foreground="#C62828" FontSize="12" TextWrapping="Wrap" />
       </Grid>
     </controls:GlassCard>
 
@@ -60,7 +113,7 @@
       <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="8">
         <TextBlock Text="Modrinth 搜索" Classes="h2" />
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-          <TextBox Grid.Column="0" Classes="field" Watermark="JEI / Sodium / 机械动力…"
+          <TextBox Grid.Column="0" Classes="field" PlaceholderText="JEI / Sodium / 机械动力…"
                    Text="{Binding SearchQuery}" />
           <Button Grid.Column="1" Classes="primary" Content="搜索" Command="{Binding SearchCommand}" />
         </Grid>

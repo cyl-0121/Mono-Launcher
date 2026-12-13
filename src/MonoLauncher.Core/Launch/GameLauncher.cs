@@ -96,7 +96,7 @@ public sealed class LaunchService
             Log4jConfigPath = File.Exists(log4j) ? log4j : null,
             VersionType = resolved.Type,
             LauncherName = "MonoLauncher",
-            LauncherVersion = "0.9.0"
+            LauncherVersion = MonoLauncher.Core.AppVersion.Number
         };
 
         var missing = new List<string>();
@@ -116,15 +116,21 @@ public sealed class LaunchService
     }
 
     /// <summary>
-    /// When the instance opts into JVM tuning, prepend the advisor's G1 flags.
-    /// Previously applied managed flags are stripped first so repeated applies never duplicate.
+    /// Applies PCL's GC argument policy. PCL picks the collector from the actual Java major
+    /// version and strips any previously managed flag first, so repeated applies never duplicate
+    /// or leave a stale ZGC/G1GC pair behind.
     /// </summary>
     private static IReadOnlyList<string> MergeJvmArguments(InstanceLaunchSettings settings)
     {
         var custom = settings.ExtraJvmArguments ?? new List<string>();
         if (!settings.OptimizeJvmArguments)
             return custom;
-        var merged = new List<string>(MemoryAdvisor.JvmOptimizationFlags);
+
+        var javaMajor = settings.JavaMajorVersion > 0 ? settings.JavaMajorVersion : 21;
+        var gcFlags = MemoryAdvisor.BuildGcArguments(settings.GcMode, javaMajor);
+        if (gcFlags.Count == 0) return custom;
+
+        var merged = new List<string>(gcFlags);
         merged.AddRange(custom.Where(a => !MemoryAdvisor.IsManagedFlag(a)));
         return merged;
     }
@@ -142,22 +148,76 @@ public sealed class InstanceLaunchSettings
     public int? ServerPort { get; set; }
     public List<string> ExtraJvmArguments { get; set; } = new();
     public List<string> ExtraGameArguments { get; set; } = new();
-    /// <summary>Prepend the advisor's G1 tuning flags (PCL-style memory optimization).</summary>
+    /// <summary>Apply PCL's GC argument policy (which collector is chosen depends on Java version).</summary>
     public bool OptimizeJvmArguments { get; set; }
+    /// <summary>PCL "LaunchAdvanceGC" equivalent; decides ZGC vs G1GC.</summary>
+    public GcMode GcMode { get; set; } = GcMode.ZgcOrG1;
+    /// <summary>Java major version of the runtime actually used, so PCL's version gates apply.</summary>
+    public int JavaMajorVersion { get; set; }
+}
+
+public enum GameLogLevel { Trace, Info, Warn, Error }
+
+/// <summary>One line of game output, tagged with the process lifetime timestamp and a guessed level。</summary>
+public sealed record GameLogLine(long Sequence, DateTimeOffset Time, GameLogLevel Level, string Text)
+{
+    /// <summary>
+    /// Minecraft writes "[12:34:56] [main/WARN]: ..." on 1.7+, and "[12:34:56 WARN]: ..." on older
+    /// versions; Forge/NeoForge add their own prefixes. Scanning for the level keyword is enough
+    /// to colour the live console without parsing every log format.
+    /// </summary>
+    public static GameLogLevel DetectLevel(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return GameLogLevel.Info;
+
+        // Exception traces are what people actually scroll for; treat them as errors.
+        if (text.StartsWith("Exception ", StringComparison.Ordinal) ||
+            text.StartsWith("\tat ", StringComparison.Ordinal) ||
+            text.StartsWith("Caused by:", StringComparison.Ordinal) ||
+            text.Contains("FATAL", StringComparison.Ordinal))
+            return GameLogLevel.Error;
+
+        if (text.Contains("/ERROR]", StringComparison.Ordinal) ||
+            text.Contains(" ERROR]", StringComparison.Ordinal) ||
+            text.Contains("[ERROR]", StringComparison.Ordinal) ||
+            text.Contains("/SEVERE]", StringComparison.Ordinal))
+            return GameLogLevel.Error;
+
+        if (text.Contains("/WARN]", StringComparison.Ordinal) ||
+            text.Contains(" WARN]", StringComparison.Ordinal) ||
+            text.Contains("[WARN]", StringComparison.Ordinal))
+            return GameLogLevel.Warn;
+
+        if (text.Contains("/DEBUG]", StringComparison.Ordinal) ||
+            text.Contains("/TRACE]", StringComparison.Ordinal))
+            return GameLogLevel.Trace;
+
+        return GameLogLevel.Info;
+    }
 }
 
 public sealed class GameSession : IDisposable
 {
+    private const int MaxBufferedLines = 5000;
+
     private readonly Process _process;
     private readonly StreamWriter? _log;
-    private readonly StringBuilder _tail = new();
+    private readonly LinkedList<GameLogLine> _lines = new();
     private readonly object _lock = new();
-    private readonly List<string> _crashLines = new();
+    private long _sequence;
+    private bool _disposed;
 
     public int ProcessId => _process.Id;
     public string LogPath { get; }
     public DateTimeOffset StartedAt { get; } = DateTimeOffset.Now;
+    /// <summary>Shown in the live-log window title ("1.21.1 · Fabric").</summary>
+    public string InstanceName { get; set; } = "";
+    public string VersionId { get; set; } = "";
+
+    /// <summary>Raised on the process's output thread. Handlers must marshal to the UI thread.</summary>
     public event Action<string>? OutputReceived;
+    /// <summary>Same data plus the sequence number, timestamp and guessed level.</summary>
+    public event Action<GameLogLine>? LineAppended;
 
     internal GameSession(Process process, string logPath, StreamWriter? log)
     {
@@ -166,9 +226,27 @@ public sealed class GameSession : IDisposable
         _log = log;
     }
 
+    /// <summary>Snapshot of the buffered tail, oldest first. Safe to call from any thread.</summary>
+    public IReadOnlyList<GameLogLine> Snapshot()
+    {
+        lock (_lock) return _lines.ToArray();
+    }
+
+    /// <summary>Plain text tail (used by the CLI and by the AI tools).</summary>
     public string RecentOutput
     {
-        get { lock (_lock) return _tail.ToString(); }
+        get
+        {
+            var lines = Snapshot();
+            var sb = new StringBuilder();
+            foreach (var line in lines) sb.AppendLine(line.Text);
+            return sb.ToString();
+        }
+    }
+
+    public int BufferedLineCount
+    {
+        get { lock (_lock) return _lines.Count; }
     }
 
     public bool HasExited
@@ -183,13 +261,19 @@ public sealed class GameSession : IDisposable
 
     internal void AppendLine(string line)
     {
+        if (line is null) return;
+        GameLogLine entry;
         lock (_lock)
         {
-            _tail.AppendLine(line);
-            if (_tail.Length > 64_000) _tail.Remove(0, _tail.Length - 48_000);
+            entry = new GameLogLine(++_sequence, DateTimeOffset.Now, GameLogLine.DetectLevel(line), line);
+            _lines.AddLast(entry);
+            // Bounded ring: the live window only needs a scrollback, not the whole session.
+            while (_lines.Count > MaxBufferedLines) _lines.RemoveFirst();
         }
         try { _log?.WriteLine(line); } catch { }
+
         OutputReceived?.Invoke(line);
+        LineAppended?.Invoke(entry);
     }
 
     public Task<int> WaitForExitAsync(CancellationToken ct = default) =>
@@ -202,8 +286,13 @@ public sealed class GameSession : IDisposable
 
     public void Dispose()
     {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         try { _log?.Flush(); _log?.Dispose(); } catch { }
-        _process.Dispose();
+        try { _process.Dispose(); } catch { }
     }
 }
 
@@ -242,8 +331,10 @@ public sealed class GameLauncher
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         var session = new GameSession(process, logPath, log);
-        process.OutputDataReceived += (_, e) => { if (e.Data is not null) session.AppendLine(e.Data); };
-        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) session.AppendLine(e.Data); };
+        // Ctrl+C / kill on the JVM ends the stdout stream abruptly; SurfaceError keeps the UI
+        // from throwing inside the async read loop (which used to crash the process).
+        process.OutputDataReceived += (_, e) => { if (e.Data is not null) SafeAppend(session, e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) SafeAppend(session, e.Data); };
 
         log.WriteLine($"# MonoLauncher launch {DateTimeOffset.Now:O}");
         log.WriteLine($"# java: {plan.JavaPath}");
@@ -258,6 +349,16 @@ public sealed class GameLauncher
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return session;
+    }
+
+    /// <summary>
+    /// A subscriber that throws must not tear down the stdout read loop, so exceptions from
+    /// AppendLine are swallowed here instead of escaping into Process's async callback.
+    /// </summary>
+    private static void SafeAppend(GameSession session, string line)
+    {
+        try { session.AppendLine(line); }
+        catch { /* the console window closing must never kill the launcher */ }
     }
 
     /// <summary>Finds the newest crash report produced after the session started.</summary>

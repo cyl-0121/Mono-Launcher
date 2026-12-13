@@ -17,6 +17,8 @@ public sealed class ModEntry
     public string Loader { get; init; } = "";
     public bool Enabled { get; init; }
     public long Size { get; init; }
+    /// <summary>Every prerequisite declared in the mod metadata (Fabric/Quilt/Forge/NeoForge).</summary>
+    public IReadOnlyList<ModDependency> Dependencies { get; init; } = Array.Empty<ModDependency>();
 
     public string SizeText => Size switch
     {
@@ -24,6 +26,10 @@ public sealed class ModEntry
         > 1024 => $"{Size / 1024.0:0} KB",
         _ => $"{Size} B"
     };
+
+    /// <summary>Dependencies that are required and shipped neither by the game nor by the loader.</summary>
+    public IReadOnlyList<ModDependency> RequiredDependencies =>
+        Dependencies.Where(d => d.Required && !ModDependencyReader.IsBuiltIn(d.ModId)).ToList();
 }
 
 /// <summary>
@@ -67,6 +73,8 @@ public sealed class ModManager
             var quilt = archive.GetEntry("quilt.mod.json");
             var neoforge = archive.GetEntry("META-INF/neoforge.mods.toml");
             var forge = archive.GetEntry("META-INF/mods.toml");
+            // Read the whole dependency block once, while the archive is already open.
+            var dependencies = ModDependencyReader.ReadFromArchive(archive);
 
             if (quilt is not null)
             {
@@ -116,7 +124,8 @@ public sealed class ModManager
                 Authors = authors,
                 Loader = loader ?? "",
                 Enabled = enabled,
-                Size = info.Length
+                Size = info.Length,
+                Dependencies = dependencies
             };
         }
         catch

@@ -66,13 +66,19 @@ async Task<int> RunAsync(string[] args)
         {
             var (total, free) = MemoryAdvisor.GetMachineMemory();
             Console.WriteLine($"物理内存: {total / 1024.0:0.0} GB，可用: {free / 1024.0:0.0} GB");
-            foreach (var aggressive in new[] { false, true })
+            // PCL sizes the heap from available memory + mod count, and picks the collector by
+            // Java version, so the CLI shows both the plain and the modded case.
+            foreach (var (label, modCount, modable) in new[]
+                     {
+                         ("普通版本", 0, false),
+                         ("整合包(200 Mod)", 200, true)
+                     })
             {
-                var plan = MemoryAdvisor.Recommend(aggressive);
-                Console.WriteLine($"{(aggressive ? "激进" : "标准")}档: -Xms{plan.MinMb}M -Xmx{plan.MaxMb}M  ({plan.Note})");
+                var plan = MemoryAdvisor.Recommend(modCount, modable, javaMajor: 21, gcMode: GcMode.ZgcOrG1);
+                Console.WriteLine($"{label}: -Xmx{plan.MaxMb}M  ({plan.Note})");
             }
-            Console.WriteLine("JVM 调优参数:");
-            foreach (var f in MemoryAdvisor.JvmOptimizationFlags) Console.WriteLine("  " + f);
+            Console.WriteLine("GC 参数（Java 21 / 自动）:");
+            foreach (var f in MemoryAdvisor.BuildGcArguments(GcMode.AutoZgc, 21)) Console.WriteLine("  " + f);
             return 0;
         }
         case "deploy":

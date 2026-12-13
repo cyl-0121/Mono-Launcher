@@ -16,7 +16,37 @@ public sealed partial class ModItem : ObservableObject
     public string SizeText => Entry.SizeText;
     public bool Enabled => Entry.Enabled;
 
+    /// <summary>"2 个前置" badge; empty when the mod declares none or is disabled.</summary>
+    public string DependencyText
+    {
+        get
+        {
+            var count = Entry.RequiredDependencies.Count;
+            if (!Entry.Enabled || count == 0) return "";
+            return $"{count} 个前置";
+        }
+    }
+
+    public bool HasDependencies => DependencyText.Length > 0;
+
     [ObservableProperty] private bool _isBusy;
+}
+
+/// <summary>One row of the missing-prerequisite panel.</summary>
+public sealed partial class MissingDependencyItem : ObservableObject
+{
+    public required MissingDependency Missing { get; init; }
+
+    public string Title => string.IsNullOrWhiteSpace(Missing.ProjectTitle) ? Missing.ModId : Missing.ProjectTitle!;
+    public string ModId => Missing.ModId;
+    public string RangeText => Missing.RangeText;
+    public string RequiredByText => $"被 {Missing.RequiredByText} 需要";
+    /// <summary>Explains why a one-click install is not offered for this row.</summary>
+    public string LookupNotice => Missing.IsResolved ? "" : (string.IsNullOrWhiteSpace(Missing.LookupError) ? "" : Missing.LookupError);
+    public bool CanInstall => Missing.IsResolved;
+    public bool HasNotice => LookupNotice.Length > 0;
+
+    [ObservableProperty] private bool _isInstalling;
 }
 
 public sealed record ModSearchItem(ModrinthProject Project)
@@ -31,6 +61,7 @@ public sealed record ModSearchItem(ModrinthProject Project)
 public sealed partial class ModsViewModel : ObservableObject
 {
     private readonly ModManager _manager = AppServices.Mods;
+    private readonly ModDependencyScanner _scanner = new(AppServices.Modrinth);
 
     public ObservableCollection<InstanceItem> Instances { get; } = new();
     public ObservableCollection<ModItem> Mods { get; } = new();
@@ -45,6 +76,14 @@ public sealed partial class ModsViewModel : ObservableObject
     [ObservableProperty] private string _translation = "";
     [ObservableProperty] private bool _hasTranslation;
     [ObservableProperty] private bool _isBusy;
+
+    // Missing prerequisite detection ("自动检测缺失的前置 Mod")
+    public ObservableCollection<MissingDependencyItem> MissingDependencies { get; } = new();
+    [ObservableProperty] private string _dependencySummary = "";
+    [ObservableProperty] private bool _hasMissingDependencies;
+    [ObservableProperty] private bool _isCheckingDependencies;
+    [ObservableProperty] private bool _allDependenciesMet;
+    [ObservableProperty] private string _dependencyDetail = "";
 
     partial void OnTranslationChanged(string value) => HasTranslation = !string.IsNullOrWhiteSpace(value);
 
@@ -88,12 +127,127 @@ public sealed partial class ModsViewModel : ObservableObject
         if (SelectedInstance is null)
         {
             StatusText = "请先创建或选择一个实例";
+            // Still explain the empty prerequisite panel instead of leaving it blank.
+            MissingDependencies.Clear();
+            HasMissingDependencies = false;
+            AllDependenciesMet = false;
+            DependencySummary = "先选择一个实例，再点「检测前置」";
+            DependencyDetail = "会读取每个 Mod 的 fabric.mod.json / mods.toml，列出缺少的前置。";
             return;
         }
         var dir = Path.Combine(AppServices.Instances.GameDirectory(SelectedInstance.Record), "mods");
         foreach (var entry in _manager.Scan(dir))
             Mods.Add(new ModItem { Entry = entry });
         StatusText = $"{Mods.Count} 个 Mod · {Mods.Count(m => m.Enabled)} 个启用";
+        // The prerequisite panel is derived from the same scan, so it is refreshed together.
+        RefreshDependenciesFromScan();
+    }
+
+    /// <summary>
+    /// Offline part of the missing-prerequisite check: uses the mods already scanned for the
+    /// list, so opening the page never triggers extra disk IO.
+    /// </summary>
+    private void RefreshDependenciesFromScan()
+    {
+        var entries = Mods.Select(m => m.Entry).ToList();
+        var report = _scanner.Analyse(entries);
+        ApplyDependencyReport(report, resolved: false);
+    }
+
+    private void ApplyDependencyReport(MissingDependencyReport report, bool resolved)
+    {
+        MissingDependencies.Clear();
+        foreach (var missing in report.Missing)
+            MissingDependencies.Add(new MissingDependencyItem { Missing = missing });
+
+        HasMissingDependencies = MissingDependencies.Count > 0;
+        AllDependenciesMet = report.ScannedMods > 0 && !HasMissingDependencies;
+        DependencySummary = report.Summary;
+
+        var detail = new List<string>();
+        if (report.ScannedMods == 0) detail.Add("该实例的 mods 目录里没有已启用的 Mod。");
+        if (report.DisabledSkipped > 0) detail.Add($"已跳过 {report.DisabledSkipped} 个禁用的 Mod。");
+        if (resolved && HasMissingDependencies)
+        {
+            var unknown = report.Missing.Count(m => !m.IsResolved);
+            if (unknown > 0) detail.Add($"{unknown} 个前置在 Modrinth 上找不到，可能是整合包内置库。");
+        }
+        DependencyDetail = string.Join(" ", detail);
+    }
+
+    /// <summary>
+    /// Full check: re-scans the folder, then asks Modrinth for the real project behind each
+    /// missing id so the user sees a name and can install it in one click.
+    /// </summary>
+    [RelayCommand]
+    private async Task CheckDependenciesAsync()
+    {
+        if (SelectedInstance is null)
+        {
+            ErrorText = "请先选择实例";
+            return;
+        }
+        if (IsCheckingDependencies) return;
+        IsCheckingDependencies = true;
+        ErrorText = null;
+        DependencySummary = "正在检测前置…";
+        try
+        {
+            var report = await _scanner
+                .ScanInstanceAsync(SelectedInstance.Record, _manager, AppServices.Instances)
+                .ConfigureAwait(true);
+            ApplyDependencyReport(report, resolved: true);
+            StatusText = report.Summary;
+            AppServices.Log.Info("mods", $"前置检测：{report.Summary}");
+        }
+        catch (Exception ex)
+        {
+            ErrorText = "前置检测失败：" + ex.Message;
+            DependencySummary = "前置检测失败";
+            AppServices.Log.Error("mods", "前置检测失败", ex);
+        }
+        finally
+        {
+            IsCheckingDependencies = false;
+        }
+    }
+
+    /// <summary>Installs one missing prerequisite (plus its own prerequisites) from Modrinth.</summary>
+    [RelayCommand]
+    private async Task InstallDependencyAsync(MissingDependencyItem? item)
+    {
+        if (item is null || SelectedInstance is null || !item.Missing.IsResolved) return;
+        if (item.IsInstalling) return;
+
+        item.IsInstalling = true;
+        ErrorText = null;
+        try
+        {
+            var rec = SelectedInstance.Record;
+            var loader = rec.Loader is null or "vanilla" ? null : rec.Loader;
+            var modsDir = Path.Combine(AppServices.Instances.GameDirectory(rec), "mods");
+            // ModInstaller walks the dependency graph itself, so a prerequisite's own
+            // prerequisites come along automatically.
+            var report = await AppServices.ModsInstaller.InstallAsync(
+                modsDir,
+                item.Missing.ProjectId ?? item.Missing.ModId,
+                rec.MinecraftVersion,
+                loader,
+                new Progress<string>(s => StatusText = s)).ConfigureAwait(true);
+            StatusText = $"已安装前置 {item.Title}：{report.Summary}";
+            AppServices.Log.Info("mods", $"安装缺失前置 {item.Missing.ModId}：{report.Summary}");
+            RefreshMods();
+            await CheckDependenciesAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"安装前置 {item.Title} 失败：{ex.Message}";
+            AppServices.Log.Error("mods", "安装缺失前置失败", ex);
+        }
+        finally
+        {
+            item.IsInstalling = false;
+        }
     }
 
     [RelayCommand]
